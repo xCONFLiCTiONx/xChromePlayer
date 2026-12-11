@@ -152,11 +152,13 @@ function fillGrid(id,list,emptyId) {
 }
 function renderAll() {
   const recent=[...state.videos].filter(v=>v.lastPlayed).sort((a,b)=>b.lastPlayed-a.lastPlayed);
-  const recentIds=new Set(recent.map(v=>v.id));
   state.recent=recent;
   const continueList=recent.filter(v=>v.position>5&&(!v.duration||v.position<v.duration-20)).slice(0,6);
   $('continue-section').hidden=continueList.length===0;
   fillGrid('continue-grid',continueList);
+  const featured=recent[0]||state.videos.slice().sort((a,b)=>a.path.localeCompare(b.path,undefined,{numeric:true,sensitivity:'base'}))[0];
+  if(featured){$('hero-title').textContent=featured.name;$('hero-description').textContent='Ready when you are · '+formatSize(featured.size);$('hero-action').textContent='▶  Play video';$('hero-action').dataset.playId=featured.id;}
+  else{$('hero-title').textContent='Your next favorite watch is waiting.';$('hero-description').textContent='Connect your video folder to build your personal library.';$('hero-action').textContent='Choose a folder';delete $('hero-action').dataset.playId;}
   const home=state.videos.slice().sort((a,b)=>b.lastModified-a.lastModified).filter(v=>!state.search||(v.name+' '+v.path).toLowerCase().includes(state.search)).slice(0,12);
   fillGrid('home-grid',home,'home-empty');
   const library=filteredVideos();
@@ -290,7 +292,7 @@ async function restore() {
 function wireEvents() {
   document.querySelectorAll('[data-view]').forEach(el=>el.addEventListener('click',()=>showView(el.dataset.view)));
   ['choose-folder','choose-folder-top','empty-choose','library-choose','change-folder'].forEach(id=>$(id).addEventListener('click',chooseFolder));
-  $('hero-action').addEventListener('click',chooseFolder);
+  $('hero-action').addEventListener('click',()=>{const id=$('hero-action').dataset.playId;if(id)playVideo(id);else chooseFolder();});
   $('rescan-button').addEventListener('click',scanLibrary);
   $('settings-rescan').addEventListener('click',scanLibrary);
   $('autoplay-setting').addEventListener('change',e=>setSetting('autoplay',e.target.checked));
