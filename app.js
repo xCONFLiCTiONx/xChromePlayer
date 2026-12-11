@@ -1,6 +1,8 @@
 const DB_NAME = 'xChromePlayer';
 const DB_VERSION = 1;
 const CHECKPOINT_KEY = 'xChromePlayer.lastCheckpoint';
+const THUMBNAIL_VERSION = 2;
+const THUMBNAIL_TARGET_SECONDS = 60;
 const VIDEO_EXTENSIONS = new Set([
   'mp4', 'm4v', 'webm', 'ogv', 'ogg', 'mov', 'mkv',
   'avi', 'wmv', '3gp', 'mpeg', 'mpg', 'ts', 'm2ts'
@@ -24,6 +26,7 @@ const state = {
 const $ = id => document.getElementById(id);
 let db;
 let lastPositionSaveMs = 0;
+let thumbRunId = 0;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -267,7 +270,8 @@ async function scanLibrary() {
             duration: previous.duration || 0,
             position: previous.position || 0,
             lastPlayed: previous.lastPlayed || 0,
-            thumbnail: previous.thumbnail || ''
+            thumbnail: previous.thumbnail || '',
+            thumbVersion: previous.thumbVersion || 0
           });
         }
       }
@@ -297,19 +301,143 @@ async function scanLibrary() {
   }
 }
 
+function pickThumbnailTimes(duration) {
+  if (!Number.isFinite(duration) || duration <= 0) return [THUMBNAIL_TARGET_SECONDS, 5];
+  const maxSafe = Math.max(0.5, duration - 1.5);
+  const raw = duration > THUMBNAIL_TARGET_SECONDS + 5
+    ? [
+        THUMBNAIL_TARGET_SECONDS,
+        Math.min(maxSafe, THUMBNAIL_TARGET_SECONDS * 2),
+        Math.min(maxSafe, Math.max(THUMBNAIL_TARGET_SECONDS * 2.5, duration * 0.15))
+      ]
+    : [
+        Math.min(maxSafe, Math.max(0.5, duration * 0.25)),
+        Math.min(maxSafe, Math.max(0.5, duration * 0.5))
+      ];
+  const unique = [];
+  for (const t of raw) {
+    const clamped = Math.max(0.2, Math.min(maxSafe, t));
+    if (!unique.some(existing => Math.abs(existing - clamped) < 1)) {
+      unique.push(clamped);
+    }
+  }
+  return unique.length ? unique : [Math.min(0.5, maxSafe)];
+}
+
+function measureFrameBrightness(ctx, width, height) {
+  const data = ctx.getImageData(0, 0, width, height).data;
+  let totalLuma = 0;
+  let brightPixels = 0;
+  let samples = 0;
+  const step = 16;
+  for (let y = 8; y < height; y += step) {
+    for (let x = 8; x < width; x += step) {
+      const idx = (y * width + x) * 4;
+      const luma = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+      totalLuma += luma;
+      if (luma > 28) brightPixels++;
+      samples++;
+    }
+  }
+  if (!samples) return { avgLuma: 0, isDark: true };
+  const avgLuma = totalLuma / samples;
+  const isDark = avgLuma < 14 && brightPixels < samples * 0.05;
+  return { avgLuma, isDark };
+}
+
+function updateVideoCardThumbnail(video) {
+  if (!video) return;
+  document.querySelectorAll('[data-video]').forEach(el => {
+    if (el.dataset.video !== video.id) return;
+    const poster = el.querySelector('.poster');
+    if (!poster) return;
+    if (video.thumbnail) {
+      let img = poster.querySelector('img');
+      if (img) {
+        img.src = video.thumbnail;
+      } else {
+        const placeholder = poster.querySelector('.poster-placeholder');
+        img = document.createElement('img');
+        img.loading = 'lazy';
+        img.alt = '';
+        img.src = video.thumbnail;
+        if (placeholder) placeholder.replaceWith(img);
+        else poster.prepend(img);
+      }
+    }
+    if (video.duration > 0) {
+      let dur = poster.querySelector('.duration');
+      if (!dur) {
+        dur = document.createElement('span');
+        dur.className = 'duration';
+        poster.appendChild(dur);
+      }
+      dur.textContent = formatDuration(video.duration);
+    }
+  });
+  document.querySelectorAll('[data-queue]').forEach(el => {
+    if (el.dataset.queue !== video.id || !video.thumbnail) return;
+    const thumb = el.querySelector('.queue-thumb');
+    if (!thumb) return;
+    let img = thumb.querySelector('img');
+    if (!img) {
+      thumb.textContent = '';
+      img = document.createElement('img');
+      img.alt = '';
+      thumb.appendChild(img);
+    }
+    img.src = video.thumbnail;
+  });
+}
+
 async function generateMissingThumbnails(videos) {
-  for (const video of videos) {
-    if (video.thumbnail) continue;
+  const runId = ++thumbRunId;
+  const pending = videos.filter(v => !v.thumbnail || v.thumbVersion !== THUMBNAIL_VERSION);
+  if (!pending.length) return;
+
+  let completed = 0;
+  for (const video of pending) {
+    if (runId !== thumbRunId) return;
     try {
       const file = await video.handle.getFile();
-      const thumb = await createThumbnail(file);
-      if (thumb) {
-        video.thumbnail = thumb;
+      const result = await createThumbnail(file);
+      if (runId !== thumbRunId) return;
+      if (result.duration > 0 && (!video.duration || video.duration <= 0)) {
+        video.duration = result.duration;
+      }
+      if (result.thumbnail) {
+        video.thumbnail = result.thumbnail;
+        video.thumbVersion = THUMBNAIL_VERSION;
         await putRecord('videos', video);
-        renderAll();
+        updateVideoCardThumbnail(video);
       }
     } catch {}
+    completed++;
+    if (runId !== thumbRunId) return;
+    setStatus('Updating thumbnails… (' + completed + '/' + pending.length + ')');
+    const player = $('video-player');
+    const delay = player && !player.paused ? 350 : 120;
+    await new Promise(resolve => setTimeout(resolve, delay));
   }
+  if (runId === thumbRunId) {
+    setStatus('Library ready · ' + state.videos.length + ' videos');
+  }
+}
+
+async function refreshThumbnails() {
+  if (!state.videos.length) return;
+  const granted = await hasFolderPermission(state.directoryHandle, true);
+  if (!granted) {
+    setStatus('Folder permission is required to refresh thumbnails.');
+    return;
+  }
+  for (const video of state.videos) {
+    video.thumbnail = '';
+    video.thumbVersion = 0;
+    await putRecord('videos', video);
+  }
+  renderAll();
+  void generateMissingThumbnails(state.videos);
 }
 
 function createThumbnail(file) {
@@ -317,35 +445,76 @@ function createThumbnail(file) {
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
     v.muted = true;
+    v.playsInline = true;
     v.preload = 'metadata';
     v.src = url;
-    const finish = value => {
+
+    let done = false;
+    let candidates = [];
+    let attempt = 0;
+    let bestDataUrl = '';
+    let bestLuma = -1;
+    let detectedDuration = 0;
+
+    const finish = thumbnail => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
       URL.revokeObjectURL(url);
       v.removeAttribute('src');
       v.load();
-      resolve(value);
+      resolve({ thumbnail, duration: detectedDuration });
     };
-    const timer = setTimeout(() => finish(''), 9000);
-    v.onloadeddata = () => {
+
+    const timer = setTimeout(() => finish(bestDataUrl), 12000);
+
+    const seekNext = () => {
+      if (done) return;
+      if (attempt >= candidates.length) {
+        finish(bestDataUrl);
+        return;
+      }
       try {
-        v.currentTime = Math.min(2, Math.max(0.1, (v.duration || 2) * 0.08));
-      } catch {}
+        v.currentTime = candidates[attempt++];
+      } catch {
+        finish(bestDataUrl);
+      }
     };
+
+    v.onloadedmetadata = () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        detectedDuration = v.duration;
+      }
+      candidates = pickThumbnailTimes(detectedDuration);
+      seekNext();
+    };
+
     v.onseeked = () => {
-      clearTimeout(timer);
+      if (done) return;
       try {
         const c = document.createElement('canvas');
         c.width = 320;
         c.height = 180;
-        c.getContext('2d').drawImage(v, 0, 0, 320, 180);
-        finish(c.toDataURL('image/jpeg', 0.68));
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(v, 0, 0, 320, 180);
+        const { avgLuma, isDark } = measureFrameBrightness(ctx, 320, 180);
+        const dataUrl = c.toDataURL('image/jpeg', 0.68);
+        if (avgLuma > bestLuma) {
+          bestLuma = avgLuma;
+          bestDataUrl = dataUrl;
+        }
+        if (!isDark || attempt >= candidates.length) {
+          finish(bestDataUrl);
+        } else {
+          seekNext();
+        }
       } catch {
-        finish('');
+        finish(bestDataUrl);
       }
     };
+
     v.onerror = () => {
-      clearTimeout(timer);
-      finish('');
+      finish(bestDataUrl);
     };
   });
 }
@@ -740,6 +909,7 @@ function wireEvents() {
   });
   $('rescan-button').addEventListener('click', () => void scanLibrary());
   $('settings-rescan').addEventListener('click', () => void scanLibrary());
+  $('refresh-thumbs').addEventListener('click', () => void refreshThumbnails());
   $('autoplay-setting').addEventListener('change', e => void setSetting('autoplay', e.target.checked));
   $('shuffle-setting').addEventListener('change', e => void setSetting('shuffle', e.target.checked));
   $('resume-setting').addEventListener('change', e => void setSetting('resume', e.target.checked));
