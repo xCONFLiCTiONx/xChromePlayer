@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "xChromePlayer",
+  "version": "0.1.0",
+  "description": "A private, YouTube-inspired media library for videos stored on your computer.",
+  "permissions": ["storage"],
+  "action": { "default_title": "Open xChromePlayer" },
+  "background": { "service_worker": "service-worker.js" },
+  "commands": {
+    "open-player": {
+      "suggested_key": { "default": "Ctrl+Shift+8" },
+      "description": "Open xChromePlayer"
+    }
+  }
+}
