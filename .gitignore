@@ -1,0 +1,14 @@
+.env*
+*.log
+*.lnk
+*.crx
+*.pem
+*.pfx
+*.key
+*-Setup.exe
+settings.json
+*.db
+Backups/
+Downloads/
+Logs/
+node_modules/

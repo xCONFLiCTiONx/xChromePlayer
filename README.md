@@ -34,8 +34,12 @@ Chrome may block audible autoplay until the user has interacted with the player.
 ## Settings
 
 - **Autoplay on launch**: begin playing a library item when the app opens.
-- **Shuffle playback**: choose a random starting item and randomize subsequent playback.
-- **Continue where I left off**: resume saved positions.
+- **Shuffle playback**: randomize subsequent playback (and pick a random starting item when nothing is in progress).
+- **Continue where I left off**: resume your most recently unfinished video from its saved position before continuing through the queue (including shuffled playback).
+
+## Standalone App Shortcut (Windows)
+
+Run `.build.ps1` after loading the unpacked extension from `%LOCALAPPDATA%\xExtensions\xChromePlayer` in `chrome://extensions`. The script deploys the extension and creates **xChromePlayer** Desktop and Start Menu shortcuts that launch the player maximized in its own standalone Chrome app window.
 
 ## Privacy
 
