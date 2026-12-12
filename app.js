@@ -35,6 +35,7 @@ let audioScanActive = false;
 let audioScanLastSeek = 0;
 let audioScanStart = 0;
 let audioAudibleFrames = 0;
+let audioAudibleStart = null;
 let creditsCanvas = null;
 let creditsContext = null;
 let creditsLastSample = 0;
@@ -771,6 +772,7 @@ function resetPlaybackDetection() {
   audioScanStart = 0;
   audioScanLastSeek = 0;
   audioAudibleFrames = 0;
+  audioAudibleStart = null;
   creditsLastSample = 0;
   creditsPreviousRows = null;
   creditsMotionStreak = 0;
@@ -828,13 +830,22 @@ function monitorOpeningAudio() {
   const rms = Math.sqrt(energy / audioSamples.length);
 
   if (rms >= 0.008) {
+    if (audioAudibleStart === null) {
+      // Remember the first audible sample so confirmation frames don't leave
+      // playback partway into the opening sound.
+      audioAudibleStart = player.currentTime;
+    }
     audioAudibleFrames++;
     if (audioAudibleFrames >= 4) {
       audioScanActive = false;
+      // Rewind slightly to the leading edge of the detected audio rather than
+      // continuing from the later confirmation frame.
+      player.currentTime = Math.max(audioScanStart, audioAudibleStart - 0.15);
       return;
     }
   } else {
     audioAudibleFrames = 0;
+    audioAudibleStart = null;
     const now = performance.now();
     if (now - audioScanLastSeek >= 350 && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
       audioScanLastSeek = now;
