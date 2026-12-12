@@ -37,6 +37,7 @@ let audioScanStart = 0;
 let audioAudibleFrames = 0;
 let audioAudibleStart = null;
 let audioProbe = null;
+let audioMuteGain = null;
 let creditsCanvas = null;
 let creditsContext = null;
 let creditsLastSample = 0;
@@ -777,6 +778,7 @@ function resetPlaybackDetection() {
   if (audioProbe) { audioProbe.pause(); audioProbe.removeAttribute('src'); audioProbe.load(); }
   audioProbe = null;
   audioAnalyser = null;
+  audioMuteGain = null;
   audioSamples = null;
   creditsLastSample = 0;
   creditsPreviousRows = null;
@@ -795,15 +797,19 @@ function setupAudioAnalyser() {
     audioProbe.preload = 'auto';
     audioProbe.playsInline = true;
     audioProbe.src = player.currentSrc || player.src;
-    audioProbe.playbackRate = 8;
+    audioProbe.playbackRate = 4;
     audioContext = audioContext || new AudioContextClass();
     const source = audioContext.createMediaElementSource(audioProbe);
     audioAnalyser = audioContext.createAnalyser();
     audioAnalyser.fftSize = 2048;
     audioAnalyser.smoothingTimeConstant = 0.05;
     audioSamples = new Float32Array(audioAnalyser.fftSize);
+    audioMuteGain = audioContext.createGain();
+    audioMuteGain.gain.value = 0;
     source.connect(audioAnalyser);
-    // The probe is deliberately not connected to the speakers.
+    audioAnalyser.connect(audioMuteGain);
+    audioMuteGain.connect(audioContext.destination);
+    // Keep the probe's Web Audio graph active while muting its output.
     return true;
   } catch (error) {
     console.warn('Opening-silence detection unavailable:', error);
@@ -857,7 +863,7 @@ function monitorOpeningAudio() {
     if (audioAudibleStart === null) {
       // Remember the first audible sample so confirmation frames don't leave
       // playback partway into the opening sound.
-      audioAudibleStart = player.currentTime;
+      audioAudibleStart = probe.currentTime;
     }
     audioAudibleFrames++;
     if (audioAudibleFrames >= 4) {
