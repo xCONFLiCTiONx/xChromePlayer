@@ -36,6 +36,7 @@ let audioScanLastSeek = 0;
 let audioScanStart = 0;
 let audioAudibleFrames = 0;
 let audioAudibleStart = null;
+let audioProbe = null;
 let creditsCanvas = null;
 let creditsContext = null;
 let creditsLastSample = 0;
@@ -781,23 +782,29 @@ function resetPlaybackDetection() {
 }
 
 function setupAudioAnalyser() {
-  if (audioAnalyser) return true;
+  if (audioAnalyser && audioProbe) return true;
   try {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return false;
     const player = $('video-player');
-    audioContext = new AudioContextClass();
-    const source = audioContext.createMediaElementSource(player);
+    audioProbe = document.createElement('video');
+    audioProbe.preload = 'auto';
+    audioProbe.playsInline = true;
+    audioProbe.src = player.currentSrc || player.src;
+    audioProbe.playbackRate = 8;
+    audioContext = audioContext || new AudioContextClass();
+    const source = audioContext.createMediaElementSource(audioProbe);
     audioAnalyser = audioContext.createAnalyser();
     audioAnalyser.fftSize = 2048;
-    audioAnalyser.smoothingTimeConstant = 0.15;
+    audioAnalyser.smoothingTimeConstant = 0.05;
     audioSamples = new Float32Array(audioAnalyser.fftSize);
     source.connect(audioAnalyser);
-    audioAnalyser.connect(audioContext.destination);
+    // The probe is deliberately not connected to the speakers.
     return true;
   } catch (error) {
     console.warn('Opening-silence detection unavailable:', error);
     audioAnalyser = null;
+    audioProbe = null;
     return false;
   }
 }
@@ -805,22 +812,28 @@ function setupAudioAnalyser() {
 async function startAudioDetection() {
   const player = $('video-player');
   if (state.settings.skipOpeningSilence === false || !audioScanActive) return;
-  if (!setupAudioAnalyser()) {
+  if (!setupAudioAnalyser()) { audioScanActive = false; return; }
+  try {
+    if (audioContext.state === 'suspended') await audioContext.resume();
+    audioProbe.currentTime = audioScanStart;
+    await audioProbe.play();
+  } catch (error) {
+    console.warn('Opening audio scan could not start:', error);
     audioScanActive = false;
     return;
   }
-  try {
-    if (audioContext.state === 'suspended') await audioContext.resume();
-  } catch {}
   if (!audioScanFrame) audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
 }
 
 function monitorOpeningAudio() {
   audioScanFrame = 0;
   const player = $('video-player');
-  if (!audioScanActive || player.paused || player.ended || !audioAnalyser || !audioSamples) return;
-  if (player.currentTime - audioScanStart > 120) {
+  const probe = audioProbe;
+  if (!audioScanActive || !probe || probe.paused || probe.ended || !audioAnalyser || !audioSamples) return;
+  if (probe.currentTime - audioScanStart > 120) {
     audioScanActive = false;
+    probe.pause();
+    player.play().catch(() => {});
     return;
   }
 
@@ -838,21 +851,16 @@ function monitorOpeningAudio() {
     audioAudibleFrames++;
     if (audioAudibleFrames >= 4) {
       audioScanActive = false;
-      // Rewind slightly to the leading edge of the detected audio rather than
-      // continuing from the later confirmation frame.
-      player.currentTime = Math.max(audioScanStart, audioAudibleStart - 0.15);
+      probe.pause();
+      // Seek the real player once, directly to the detected audio onset.
+      player.currentTime = Math.max(audioScanStart, audioAudibleStart - 0.12);
+      player.play().catch(() => {});
       return;
     }
   } else {
     audioAudibleFrames = 0;
     audioAudibleStart = null;
-    const now = performance.now();
-    if (now - audioScanLastSeek >= 350 && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-      audioScanLastSeek = now;
-      try {
-        player.currentTime = Math.min(player.duration || player.currentTime + 0.6, player.currentTime + 0.6);
-      } catch {}
-    }
+    // The separate probe advances at 8x; never seek or alter the real player while scanning.
   }
   audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
 }
@@ -860,12 +868,14 @@ function monitorOpeningAudio() {
 function stopPlaybackDetection() {
   if (audioScanFrame) cancelAnimationFrame(audioScanFrame);
   audioScanFrame = 0;
+  if (audioProbe && !audioProbe.paused) audioProbe.pause();
 }
 
 function startPlaybackDetection() {
   if (state.settings.skipOpeningSilence !== false && audioScanStart === 0 && $('video-player').currentTime <= 2) {
     audioScanActive = true;
     audioScanStart = $('video-player').currentTime;
+    $('video-player').pause();
     void startAudioDetection();
   }
   if (state.settings.detectCredits !== false) {
@@ -1171,7 +1181,6 @@ function wireEvents() {
 
   player.addEventListener('play', () => {
     $('playback-notice').hidden = true;
-    void startAudioDetection();
     startPlaybackDetection();
   });
 
