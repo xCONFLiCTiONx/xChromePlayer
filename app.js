@@ -11,7 +11,7 @@ const VIDEO_EXTENSIONS = new Set([
 const state = {
   videos: [],
   recent: [],
-  settings: { autoplay: false, shuffle: false, resume: true, skipOpeningSilence: true, skipSilentSegments: true, detectCredits: true, autoSkipCredits: true },
+  settings: { autoplay: false, shuffle: false, resume: true, detectCredits: true, autoSkipCredits: true },
   directoryHandle: null,
   currentId: null,
   queue: [],
@@ -27,29 +27,6 @@ const $ = id => document.getElementById(id);
 let db;
 let lastPositionSaveMs = 0;
 let thumbRunId = 0;
-let audioContext = null;
-let audioAnalyser = null;
-let audioSamples = null;
-let audioScanFrame = 0;
-let audioScanActive = false;
-let audioScanLastSeek = 0;
-let audioScanStart = 0;
-let audioAudibleFrames = 0;
-let audioAudibleStart = null;
-let audioProbe = null;
-let audioMuteGain = null;
-let silenceProbe = null;
-let silenceAnalyser = null;
-let silenceSamples = null;
-let silenceMuteGain = null;
-let silenceContext = null;
-let silenceScanFrame = 0;
-let silenceScanActive = false;
-let silenceSegmentStart = null;
-let silenceLastProbeTime = 0;
-const SILENT_SEGMENT_MIN_SECONDS = 30;
-const SILENT_SEGMENT_RMS_MAX = 0.000008;
-const SILENT_SEGMENT_PEAK_MAX = 0.00004;
 let creditsCanvas = null;
 let creditsContext = null;
 let creditsLastSample = 0;
@@ -639,8 +616,6 @@ function renderAll() {
   $('autoplay-setting').checked = !!state.settings.autoplay;
   $('shuffle-setting').checked = !!state.settings.shuffle;
   $('resume-setting').checked = state.settings.resume !== false;
-  $('skip-opening-silence-setting').checked = state.settings.skipOpeningSilence !== false;
-  $('skip-silent-segments-setting').checked = state.settings.skipSilentSegments !== false;
   $('detect-credits-setting').checked = state.settings.detectCredits !== false;
   $('auto-skip-credits-setting').checked = !!state.settings.autoSkipCredits;
   $('auto-skip-credits-setting').disabled = state.settings.detectCredits === false;
@@ -782,35 +757,6 @@ async function playVideo(id, options = {}) {
 
 
 function resetPlaybackDetection() {
-  stopPlaybackDetection();
-  audioScanActive = false;
-  audioScanStart = 0;
-  audioScanLastSeek = 0;
-  audioAudibleFrames = 0;
-  audioAudibleStart = null;
-  stopSilentSegmentDetection();
-  if (silenceProbe) {
-    silenceProbe.pause();
-    silenceProbe.removeAttribute('src');
-    silenceProbe.load();
-    silenceProbe.remove();
-  }
-  silenceProbe = null;
-  silenceAnalyser = null;
-  silenceSamples = null;
-  silenceMuteGain = null;
-  silenceContext = null;
-  silenceSegmentStart = null;
-  if (audioProbe) {
-    audioProbe.pause();
-    audioProbe.removeAttribute('src');
-    audioProbe.load();
-    audioProbe.remove();
-  }
-  audioProbe = null;
-  audioAnalyser = null;
-  audioMuteGain = null;
-  audioSamples = null;
   creditsLastSample = 0;
   creditsPreviousRows = null;
   creditsMotionStreak = 0;
@@ -818,227 +764,7 @@ function resetPlaybackDetection() {
   $('credits-skip-button').hidden = true;
 }
 
-function setupAudioAnalyser() {
-  if (audioAnalyser && audioProbe) return true;
-  try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return false;
-    const player = $('video-player');
-    audioProbe = document.createElement('video');
-    audioProbe.preload = 'auto';
-    audioProbe.playsInline = true;
-    audioProbe.setAttribute('aria-hidden', 'true');
-    audioProbe.tabIndex = -1;
-    Object.assign(audioProbe.style, {
-      position: 'fixed',
-      width: '1px',
-      height: '1px',
-      left: '-10000px',
-      top: '0',
-      opacity: '0',
-      pointerEvents: 'none'
-    });
-    // Keep the probe attached to the document: Chrome can throttle or
-    // refuse playback from a detached media element.
-    document.body.appendChild(audioProbe);
-    audioProbe.playbackRate = 8;
-    audioContext = audioContext || new AudioContextClass();
-    const source = audioContext.createMediaElementSource(audioProbe);
-    audioProbe.src = player.currentSrc || player.src;
-    audioAnalyser = audioContext.createAnalyser();
-    audioAnalyser.fftSize = 2048;
-    audioAnalyser.smoothingTimeConstant = 0.05;
-    audioSamples = new Float32Array(audioAnalyser.fftSize);
-    audioMuteGain = audioContext.createGain();
-    audioMuteGain.gain.value = 0;
-    source.connect(audioAnalyser);
-    audioAnalyser.connect(audioMuteGain);
-    audioMuteGain.connect(audioContext.destination);
-    // Keep the probe's Web Audio graph active while muting its output.
-    return true;
-  } catch (error) {
-    console.warn('Opening-silence detection unavailable:', error);
-    audioAnalyser = null;
-    audioProbe = null;
-    return false;
-  }
-}
-
-async function startAudioDetection() {
-  const player = $('video-player');
-  if (state.settings.skipOpeningSilence === false || !audioScanActive) return;
-  if (!setupAudioAnalyser()) { audioScanActive = false; return; }
-  try {
-    if (audioContext.state === 'suspended') await audioContext.resume();
-    if (audioProbe.readyState < HTMLMediaElement.HAVE_METADATA) {
-      await new Promise((resolve, reject) => {
-        audioProbe.addEventListener('loadedmetadata', resolve, { once: true });
-        audioProbe.addEventListener('error', reject, { once: true });
-        audioProbe.load();
-      });
-    }
-    audioProbe.currentTime = audioScanStart;
-    await audioProbe.play();
-  } catch (error) {
-    console.warn('Opening audio scan could not start:', error);
-    audioScanActive = false;
-    return;
-  }
-  if (!audioScanFrame) audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
-}
-
-function monitorOpeningAudio() {
-  audioScanFrame = 0;
-  const player = $('video-player');
-  const probe = audioProbe;
-  if (!audioScanActive || !probe || probe.paused || probe.ended || !audioAnalyser || !audioSamples) return;
-  if (probe.currentTime - audioScanStart > 120) {
-    audioScanActive = false;
-    audioScanStart = -1;
-    probe.pause();
-    return;
-  }
-
-  audioAnalyser.getFloatTimeDomainData(audioSamples);
-  let energy = 0;
-  for (let i = 0; i < audioSamples.length; i++) energy += audioSamples[i] * audioSamples[i];
-  const rms = Math.sqrt(energy / audioSamples.length);
-
-  if (rms >= 0.002) {
-    if (audioAudibleStart === null) {
-      // Remember the first audible sample so confirmation frames don't leave
-      // playback partway into the opening sound.
-      audioAudibleStart = probe.currentTime;
-    }
-    audioAudibleFrames++;
-    if (audioAudibleFrames >= 3) {
-      audioScanActive = false;
-      audioScanStart = -1;
-      probe.pause();
-      // One seek on the live player; it keeps playing at normal speed.
-      player.currentTime = Math.max(0, audioAudibleStart - 0.12);
-      return;
-    }
-  } else {
-    audioAudibleFrames = 0;
-    audioAudibleStart = null;
-    // The separate probe scans ahead; never seek or alter the real player while scanning.
-  }
-  audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
-}
-
-function stopSilentSegmentDetection() {
-  if (silenceScanFrame) cancelAnimationFrame(silenceScanFrame);
-  silenceScanFrame = 0;
-  silenceScanActive = false;
-  silenceSegmentStart = null;
-  if (silenceProbe && !silenceProbe.paused) silenceProbe.pause();
-}
-
-async function startSilentSegmentDetection() {
-  const player = $('video-player');
-  if (state.settings.skipSilentSegments === false || !state.currentId || player.paused || !player.currentSrc) return;
-  if (!silenceProbe) {
-    try {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) return;
-      silenceContext = new AudioContextClass();
-      silenceProbe = document.createElement('video');
-      silenceProbe.preload = 'auto';
-      silenceProbe.playsInline = true;
-      silenceProbe.playbackRate = 4;
-      silenceProbe.muted = false;
-      silenceProbe.setAttribute('aria-hidden', 'true');
-      silenceProbe.tabIndex = -1;
-      Object.assign(silenceProbe.style, { position: 'fixed', width: '1px', height: '1px', left: '-10000px', top: '0', opacity: '0', pointerEvents: 'none' });
-      document.body.appendChild(silenceProbe);
-      const source = silenceContext.createMediaElementSource(silenceProbe);
-      silenceAnalyser = silenceContext.createAnalyser();
-      silenceAnalyser.fftSize = 2048;
-      silenceAnalyser.smoothingTimeConstant = 0;
-      silenceSamples = new Float32Array(silenceAnalyser.fftSize);
-      silenceMuteGain = silenceContext.createGain();
-      silenceMuteGain.gain.value = 0;
-      source.connect(silenceAnalyser);
-      silenceAnalyser.connect(silenceMuteGain);
-      silenceMuteGain.connect(silenceContext.destination);
-      silenceProbe.src = player.currentSrc;
-    } catch (error) {
-      console.warn('Silent-segment detection unavailable:', error);
-      stopSilentSegmentDetection();
-      return;
-    }
-  }
-  if (silenceScanActive) return;
-  silenceScanActive = true;
-  try {
-    if (silenceContext.state === 'suspended') await silenceContext.resume();
-    if (silenceProbe.readyState < HTMLMediaElement.HAVE_METADATA) {
-      await new Promise((resolve, reject) => {
-        silenceProbe.addEventListener('loadedmetadata', resolve, { once: true });
-        silenceProbe.addEventListener('error', reject, { once: true });
-        silenceProbe.load();
-      });
-    }
-    if (player.paused || !silenceScanActive) return;
-    silenceProbe.currentTime = Math.max(0, player.currentTime);
-    silenceLastProbeTime = silenceProbe.currentTime;
-    await silenceProbe.play();
-    silenceScanFrame = requestAnimationFrame(monitorSilentSegmentAudio);
-  } catch (error) {
-    console.warn('Silent-segment scan could not start:', error);
-    silenceScanActive = false;
-  }
-}
-
-function monitorSilentSegmentAudio() {
-  silenceScanFrame = 0;
-  const player = $('video-player');
-  const probe = silenceProbe;
-  if (!silenceScanActive || !probe || probe.paused || probe.ended || !silenceAnalyser || !silenceSamples) return;
-  silenceAnalyser.getFloatTimeDomainData(silenceSamples);
-  let energy = 0;
-  let peak = 0;
-  for (let i = 0; i < silenceSamples.length; i++) {
-    const sample = Math.abs(silenceSamples[i]);
-    energy += sample * sample;
-    if (sample > peak) peak = sample;
-  }
-  const rms = Math.sqrt(energy / silenceSamples.length);
-  const now = probe.currentTime;
-  const advanced = now > silenceLastProbeTime + 0.002;
-  silenceLastProbeTime = now;
-  const isDigitalSilence = advanced && rms <= SILENT_SEGMENT_RMS_MAX && peak <= SILENT_SEGMENT_PEAK_MAX;
-  if (isDigitalSilence) {
-    if (silenceSegmentStart === null) silenceSegmentStart = now;
-    if (now - silenceSegmentStart >= SILENT_SEGMENT_MIN_SECONDS) {
-      const skipTo = Math.min((Number.isFinite(player.duration) ? player.duration : now) - 0.1, now + 0.35);
-      if (skipTo > player.currentTime + 1) {
-        player.currentTime = skipTo;
-        setStatus('Skipped ' + SILENT_SEGMENT_MIN_SECONDS + '+ seconds of digital silence');
-      }
-      silenceSegmentStart = null;
-    }
-  } else {
-    silenceSegmentStart = null;
-  }
-  silenceScanFrame = requestAnimationFrame(monitorSilentSegmentAudio);
-}
-
-function stopPlaybackDetection() {
-  stopSilentSegmentDetection();
-  if (audioScanFrame) cancelAnimationFrame(audioScanFrame);
-  audioScanFrame = 0;
-  if (audioProbe && !audioProbe.paused) audioProbe.pause();
-}
-
 function startPlaybackDetection() {
-  if (state.settings.skipSilentSegments !== false) void startSilentSegmentDetection();
-  if (state.settings.skipOpeningSilence !== false && audioScanStart === 0 && $('video-player').currentTime <= 2) {
-    audioScanActive = true;
-    audioScanStart = $('video-player').currentTime;
-    void startAudioDetection();
-  }
   if (state.settings.detectCredits !== false) {
     creditsLastSample = 0;
     creditsPreviousRows = null;
@@ -1308,8 +1034,6 @@ function wireEvents() {
   $('autoplay-setting').addEventListener('change', e => void setSetting('autoplay', e.target.checked));
   $('shuffle-setting').addEventListener('change', e => void setSetting('shuffle', e.target.checked));
   $('resume-setting').addEventListener('change', e => void setSetting('resume', e.target.checked));
-  $('skip-opening-silence-setting').addEventListener('change', e => void setSetting('skipOpeningSilence', e.target.checked));
-  $('skip-silent-segments-setting').addEventListener('change', e => void setSetting('skipSilentSegments', e.target.checked));
   $('detect-credits-setting').addEventListener('change', e => void setSetting('detectCredits', e.target.checked));
   $('auto-skip-credits-setting').addEventListener('change', e => void setSetting('autoSkipCredits', e.target.checked));
   $('search-input').addEventListener('input', e => {
@@ -1347,7 +1071,6 @@ function wireEvents() {
   });
 
   player.addEventListener('pause', () => {
-    stopPlaybackDetection();
     void savePosition();
   });
 
