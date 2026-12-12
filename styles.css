@@ -1010,3 +1010,27 @@ body {
     width: 180px;
   }
 }
+
+/* Intro and credits detection */
+.credits-skip-button {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  z-index: 4;
+  border: 1px solid #f3802080;
+  border-radius: 7px;
+  background: #17130ff2;
+  color: #fff;
+  padding: 10px 15px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 18px #0009;
+}
+.credits-skip-button:hover {
+  background: #754017;
+  border-color: var(--orange);
+}
+.credits-skip-button[hidden] {
+  display: none;
+}

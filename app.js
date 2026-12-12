@@ -11,7 +11,7 @@ const VIDEO_EXTENSIONS = new Set([
 const state = {
   videos: [],
   recent: [],
-  settings: { autoplay: false, shuffle: false, resume: true },
+  settings: { autoplay: false, shuffle: false, resume: true, skipOpeningSilence: true, detectCredits: true, autoSkipCredits: false },
   directoryHandle: null,
   currentId: null,
   queue: [],
@@ -27,6 +27,20 @@ const $ = id => document.getElementById(id);
 let db;
 let lastPositionSaveMs = 0;
 let thumbRunId = 0;
+let audioContext = null;
+let audioAnalyser = null;
+let audioSamples = null;
+let audioScanFrame = 0;
+let audioScanActive = false;
+let audioScanLastSeek = 0;
+let audioScanStart = 0;
+let audioAudibleFrames = 0;
+let creditsCanvas = null;
+let creditsContext = null;
+let creditsLastSample = 0;
+let creditsPreviousRows = null;
+let creditsMotionStreak = 0;
+let creditsDetectedFor = null;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -610,6 +624,10 @@ function renderAll() {
   $('autoplay-setting').checked = !!state.settings.autoplay;
   $('shuffle-setting').checked = !!state.settings.shuffle;
   $('resume-setting').checked = state.settings.resume !== false;
+  $('skip-opening-silence-setting').checked = state.settings.skipOpeningSilence !== false;
+  $('detect-credits-setting').checked = state.settings.detectCredits !== false;
+  $('auto-skip-credits-setting').checked = !!state.settings.autoSkipCredits;
+  $('auto-skip-credits-setting').disabled = state.settings.detectCredits === false;
   $('player-shuffle').classList.toggle('active', !!state.settings.shuffle);
   $('player-shuffle').style.color = state.settings.shuffle ? 'var(--bright)' : 'var(--muted)';
 }
@@ -703,6 +721,7 @@ async function playVideo(id, options = {}) {
     state.objectUrl = URL.createObjectURL(file);
 
     const player = $('video-player');
+    resetPlaybackDetection();
     const shouldResume = state.settings.resume !== false && isInProgress(video);
     const resumeTarget = shouldResume ? video.position : 0;
 
@@ -743,6 +762,200 @@ async function playVideo(id, options = {}) {
   } catch (error) {
     showNotice('Unable to play this file: ' + error.message);
   }
+}
+
+
+function resetPlaybackDetection() {
+  stopPlaybackDetection();
+  audioScanActive = false;
+  audioScanStart = 0;
+  audioScanLastSeek = 0;
+  audioAudibleFrames = 0;
+  creditsLastSample = 0;
+  creditsPreviousRows = null;
+  creditsMotionStreak = 0;
+  creditsDetectedFor = null;
+  $('credits-skip-button').hidden = true;
+}
+
+function setupAudioAnalyser() {
+  if (audioAnalyser) return true;
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return false;
+    const player = $('video-player');
+    audioContext = new AudioContextClass();
+    const source = audioContext.createMediaElementSource(player);
+    audioAnalyser = audioContext.createAnalyser();
+    audioAnalyser.fftSize = 2048;
+    audioAnalyser.smoothingTimeConstant = 0.15;
+    audioSamples = new Float32Array(audioAnalyser.fftSize);
+    source.connect(audioAnalyser);
+    audioAnalyser.connect(audioContext.destination);
+    return true;
+  } catch (error) {
+    console.warn('Opening-silence detection unavailable:', error);
+    audioAnalyser = null;
+    return false;
+  }
+}
+
+async function startAudioDetection() {
+  const player = $('video-player');
+  if (state.settings.skipOpeningSilence === false || !audioScanActive) return;
+  if (!setupAudioAnalyser()) {
+    audioScanActive = false;
+    return;
+  }
+  try {
+    if (audioContext.state === 'suspended') await audioContext.resume();
+  } catch {}
+  if (!audioScanFrame) audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
+}
+
+function monitorOpeningAudio() {
+  audioScanFrame = 0;
+  const player = $('video-player');
+  if (!audioScanActive || player.paused || player.ended || !audioAnalyser || !audioSamples) return;
+  if (player.currentTime - audioScanStart > 120) {
+    audioScanActive = false;
+    return;
+  }
+
+  audioAnalyser.getFloatTimeDomainData(audioSamples);
+  let energy = 0;
+  for (let i = 0; i < audioSamples.length; i++) energy += audioSamples[i] * audioSamples[i];
+  const rms = Math.sqrt(energy / audioSamples.length);
+
+  if (rms >= 0.008) {
+    audioAudibleFrames++;
+    if (audioAudibleFrames >= 4) {
+      audioScanActive = false;
+      return;
+    }
+  } else {
+    audioAudibleFrames = 0;
+    const now = performance.now();
+    if (now - audioScanLastSeek >= 350 && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      audioScanLastSeek = now;
+      try {
+        player.currentTime = Math.min(player.duration || player.currentTime + 0.6, player.currentTime + 0.6);
+      } catch {}
+    }
+  }
+  audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
+}
+
+function stopPlaybackDetection() {
+  if (audioScanFrame) cancelAnimationFrame(audioScanFrame);
+  audioScanFrame = 0;
+}
+
+function startPlaybackDetection() {
+  if (state.settings.skipOpeningSilence !== false && audioScanStart === 0 && $('video-player').currentTime <= 2) {
+    audioScanActive = true;
+    audioScanStart = $('video-player').currentTime;
+    void startAudioDetection();
+  }
+  if (state.settings.detectCredits !== false) {
+    creditsLastSample = 0;
+    creditsPreviousRows = null;
+    creditsMotionStreak = 0;
+  }
+  if (!window.__xcpCreditsTimer) {
+    window.__xcpCreditsTimer = window.setInterval(detectCreditsFrame, 1200);
+  }
+}
+
+function analyzeCreditsFrame() {
+  const player = $('video-player');
+  if (!Number.isFinite(player.duration) || player.duration < 90) return false;
+  const remaining = player.duration - player.currentTime;
+  if (player.currentTime < player.duration * 0.62 || remaining < 5) return false;
+
+  if (!creditsCanvas) {
+    creditsCanvas = document.createElement('canvas');
+    creditsCanvas.width = 320;
+    creditsCanvas.height = 180;
+    creditsContext = creditsCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  try {
+    creditsContext.drawImage(player, 0, 0, creditsCanvas.width, creditsCanvas.height);
+    const pixels = creditsContext.getImageData(0, 0, creditsCanvas.width, creditsCanvas.height).data;
+    const rows = new Float32Array(creditsCanvas.height);
+    let dark = 0;
+    let bright = 0;
+    const total = creditsCanvas.width * creditsCanvas.height;
+    for (let y = 0; y < creditsCanvas.height; y++) {
+      let rowBright = 0;
+      for (let x = 0; x < creditsCanvas.width; x++) {
+        const i = (y * creditsCanvas.width + x) * 4;
+        const luminance = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722);
+        if (luminance < 45) dark++;
+        if (luminance > 185) {
+          bright++;
+          rowBright++;
+        }
+      }
+      rows[y] = rowBright / creditsCanvas.width;
+    }
+    const darkRatio = dark / total;
+    const brightRatio = bright / total;
+    if (darkRatio < 0.48 || brightRatio < 0.002 || brightRatio > 0.14) {
+      creditsPreviousRows = rows;
+      return false;
+    }
+    if (!creditsPreviousRows) {
+      creditsPreviousRows = rows;
+      return false;
+    }
+
+    let best = 0;
+    for (let shift = -7; shift <= 7; shift++) {
+      if (shift === 0) continue;
+      let dot = 0, a = 0, b = 0;
+      for (let y = 8; y < rows.length - 8; y++) {
+        const prior = creditsPreviousRows[y];
+        const current = rows[y + shift] || 0;
+        dot += prior * current;
+        a += prior * prior;
+        b += current * current;
+      }
+      const score = a && b ? dot / Math.sqrt(a * b) : 0;
+      if (score > best) best = score;
+    }
+    creditsPreviousRows = rows;
+    return best > 0.76;
+  } catch {
+    return false;
+  }
+}
+
+function detectCreditsFrame() {
+  const player = $('video-player');
+  if (!player || player.paused || player.ended || state.settings.detectCredits === false || !state.currentId) return;
+  if (!Number.isFinite(player.duration) || player.currentTime < player.duration * 0.62) return;
+  const now = performance.now();
+  if (now - creditsLastSample < 1000) return;
+  creditsLastSample = now;
+
+  if (analyzeCreditsFrame()) creditsMotionStreak++;
+  else creditsMotionStreak = Math.max(0, creditsMotionStreak - 1);
+
+  if (creditsMotionStreak >= 4 && creditsDetectedFor !== state.currentId) {
+    creditsDetectedFor = state.currentId;
+    $('credits-skip-button').hidden = false;
+    $('credits-skip-button').textContent = 'Skip credits';
+    if (state.settings.autoSkipCredits) skipDetectedCredits();
+  }
+}
+
+function skipDetectedCredits() {
+  const player = $('video-player');
+  if (!player || !Number.isFinite(player.duration)) return;
+  player.currentTime = Math.max(0, player.duration - 1.25);
+  $('credits-skip-button').hidden = true;
+  creditsDetectedFor = state.currentId;
 }
 
 function showNotice(message) {
@@ -913,6 +1126,9 @@ function wireEvents() {
   $('autoplay-setting').addEventListener('change', e => void setSetting('autoplay', e.target.checked));
   $('shuffle-setting').addEventListener('change', e => void setSetting('shuffle', e.target.checked));
   $('resume-setting').addEventListener('change', e => void setSetting('resume', e.target.checked));
+  $('skip-opening-silence-setting').addEventListener('change', e => void setSetting('skipOpeningSilence', e.target.checked));
+  $('detect-credits-setting').addEventListener('change', e => void setSetting('detectCredits', e.target.checked));
+  $('auto-skip-credits-setting').addEventListener('change', e => void setSetting('autoSkipCredits', e.target.checked));
   $('search-input').addEventListener('input', e => {
     state.search = e.target.value.trim().toLowerCase();
     renderAll();
@@ -944,7 +1160,16 @@ function wireEvents() {
 
   player.addEventListener('play', () => {
     $('playback-notice').hidden = true;
+    void startAudioDetection();
+    startPlaybackDetection();
   });
+
+  player.addEventListener('pause', () => {
+    stopPlaybackDetection();
+    void savePosition();
+  });
+
+  $('credits-skip-button').addEventListener('click', () => skipDetectedCredits());
 
   player.addEventListener('timeupdate', () => {
     if (!state.currentId || player.currentTime <= 0) return;
@@ -955,7 +1180,6 @@ function wireEvents() {
     }
   });
 
-  player.addEventListener('pause', () => void savePosition());
   player.addEventListener('seeked', () => void savePosition());
   player.addEventListener('ended', () => void handleVideoEnded());
 

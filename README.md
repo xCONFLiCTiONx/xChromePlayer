@@ -9,6 +9,8 @@ A dark, YouTube-inspired local video library packaged as a Chrome extension. Vid
 - Local video library with generated thumbnail previews.
 - Home page, recently played, continue watching, search, and library filters.
 - Playback progress and resume support.
+- Local opening-silence detection that seeks through silent footage until audio begins.
+- Local rolling-credits detection with an on-screen skip action and optional automatic skipping.
 - Autoplay on launch and shuffle playback are independent settings.
 - Sequential playback follows natural alphabetical path order when shuffle is off.
 - No server, account, telemetry, analytics, or media uploads.
@@ -43,7 +45,7 @@ Run `.build.ps1` after loading the unpacked extension from `%LOCALAPPDATA%\xExte
 
 ## Privacy
 
-The extension has no network permissions. It does not upload, copy, or modify source media files. The selected folder is accessed through Chrome's File System Access API after user permission.
+The extension has no network permissions. Audio-level and video-frame analysis runs locally in the browser. It does not upload, copy, or modify source media files. The selected folder is accessed through Chrome's File System Access API after user permission.
 
 ## Development
 

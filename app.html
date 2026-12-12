@@ -74,6 +74,11 @@
             <div class="setting-row"><div><strong>Shuffle playback</strong><p>Play videos in a random order instead of your library order.</p></div><label class="switch"><input type="checkbox" id="shuffle-setting"><span></span></label></div>
             <div class="setting-row"><div><strong>Continue where I left off</strong><p>Resume a video from its saved playback position.</p></div><label class="switch"><input type="checkbox" id="resume-setting" checked><span></span></label></div>
           </div>
+          <div class="settings-card"><div class="settings-card-heading"><div class="settings-icon">◉</div><div><h3>Intro & credits skipping</h3><p>Analyze playback locally. No media is uploaded.</p></div></div>
+            <div class="setting-row"><div><strong>Skip opening silence</strong><p>Seek through silent video at the beginning until audio is detected.</p></div><label class="switch"><input type="checkbox" id="skip-opening-silence-setting" checked><span></span></label></div>
+            <div class="setting-row"><div><strong>Detect rolling credits</strong><p>Look for moving text over dark backgrounds near the end of a video.</p></div><label class="switch"><input type="checkbox" id="detect-credits-setting" checked><span></span></label></div>
+            <div class="setting-row"><div><strong>Automatically skip detected credits</strong><p>Jump to the end when rolling credits are confidently detected. Off by default to preserve post-credit scenes.</p></div><label class="switch"><input type="checkbox" id="auto-skip-credits-setting"><span></span></label></div>
+          </div>
           <div class="settings-card"><div class="settings-card-heading"><div class="settings-icon">▤</div><div><h3>Media library</h3><p>Your folder stays on this computer. No uploads or accounts.</p></div></div>
             <div class="folder-setting"><div><strong>Media folder</strong><p id="settings-folder">No folder selected</p></div><button class="secondary-button small-button" id="change-folder">Choose folder</button></div>
             <div class="folder-setting"><div><strong>Library scan</strong><p id="settings-scan">No videos indexed</p></div><button class="secondary-button small-button" id="settings-rescan">Rescan</button></div>
@@ -87,7 +92,7 @@
         <div class="player-topline"><button class="back-button" id="back-from-player">← Back to library</button><span class="player-label">NOW PLAYING</span></div>
         <div class="player-layout">
           <div class="player-main">
-            <div class="video-stage"><video id="video-player" controls playsinline preload="metadata"></video><div class="playback-notice" id="playback-notice" hidden></div></div>
+            <div class="video-stage"><video id="video-player" controls playsinline preload="metadata"></video><div class="playback-notice" id="playback-notice" hidden></div><button class="credits-skip-button" id="credits-skip-button" hidden>Skip credits</button></div>
             <div class="player-info"><div><div class="eyebrow">NOW PLAYING</div><h2 id="player-title">Video title</h2><p id="player-meta" class="muted"></p></div><button class="secondary-button small-button" id="player-next">Next video ↗</button></div>
           </div>
           <aside class="up-next"><div class="section-heading"><div><div class="eyebrow">KEEP WATCHING</div><h3>Up next</h3></div><button class="icon-button" id="player-shuffle" title="Toggle shuffle">⤨</button></div><div id="queue-list" class="queue-list"></div></aside>
