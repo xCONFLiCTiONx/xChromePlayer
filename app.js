@@ -725,7 +725,7 @@ async function playVideo(id, options = {}) {
 
     const player = $('video-player');
     resetPlaybackDetection();
-    const shouldResume = state.settings.resume !== false && isInProgress(video);
+    const shouldResume = options.startFromBeginning !== true && state.settings.resume !== false && isInProgress(video);
     const resumeTarget = shouldResume ? video.position : 0;
 
     player.onloadedmetadata = () => {
@@ -1023,7 +1023,7 @@ async function playNext() {
   const nextIndex = state.queueIndex + 1;
   if (nextIndex < state.queue.length) {
     state.queueIndex = nextIndex;
-    await playVideo(state.queue[nextIndex].id, { fromQueue: true });
+    await playVideo(state.queue[nextIndex].id, { fromQueue: true, startFromBeginning: true });
     return;
   }
 
@@ -1032,7 +1032,7 @@ async function playNext() {
     const nextFirst = others[Math.floor(Math.random() * others.length)];
     state.queue = shuffled(state.videos, nextFirst.id);
     state.queueIndex = 0;
-    await playVideo(state.queue[0].id, { fromQueue: true });
+    await playVideo(state.queue[0].id, { fromQueue: true, startFromBeginning: true });
   }
 }
 
