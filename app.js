@@ -845,7 +845,6 @@ function monitorOpeningAudio() {
     audioScanActive = false;
     audioScanStart = -1;
     probe.pause();
-    player.play().catch(() => {});
     return;
   }
 
@@ -865,9 +864,8 @@ function monitorOpeningAudio() {
       audioScanActive = false;
       audioScanStart = -1;
       probe.pause();
-      // Seek the real player once, directly to the detected audio onset.
-      player.currentTime = Math.max(audioScanStart, audioAudibleStart - 0.12);
-      player.play().catch(() => {});
+      // One seek on the live player; it keeps playing at normal speed.
+      player.currentTime = Math.max(0, audioAudibleStart - 0.12);
       return;
     }
   } else {
@@ -888,7 +886,6 @@ function startPlaybackDetection() {
   if (state.settings.skipOpeningSilence !== false && audioScanStart === 0 && $('video-player').currentTime <= 2) {
     audioScanActive = true;
     audioScanStart = $('video-player').currentTime;
-    $('video-player').pause();
     void startAudioDetection();
   }
   if (state.settings.detectCredits !== false) {
