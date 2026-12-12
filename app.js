@@ -11,7 +11,7 @@ const VIDEO_EXTENSIONS = new Set([
 const state = {
   videos: [],
   recent: [],
-  settings: { autoplay: false, shuffle: false, resume: true, skipOpeningSilence: true, detectCredits: true, autoSkipCredits: true },
+  settings: { autoplay: false, shuffle: false, resume: true, skipOpeningSilence: true, skipSilentSegments: true, detectCredits: true, autoSkipCredits: true },
   directoryHandle: null,
   currentId: null,
   queue: [],
@@ -38,6 +38,18 @@ let audioAudibleFrames = 0;
 let audioAudibleStart = null;
 let audioProbe = null;
 let audioMuteGain = null;
+let silenceProbe = null;
+let silenceAnalyser = null;
+let silenceSamples = null;
+let silenceMuteGain = null;
+let silenceContext = null;
+let silenceScanFrame = 0;
+let silenceScanActive = false;
+let silenceSegmentStart = null;
+let silenceLastProbeTime = 0;
+const SILENT_SEGMENT_MIN_SECONDS = 30;
+const SILENT_SEGMENT_RMS_MAX = 0.000008;
+const SILENT_SEGMENT_PEAK_MAX = 0.00004;
 let creditsCanvas = null;
 let creditsContext = null;
 let creditsLastSample = 0;
@@ -628,6 +640,7 @@ function renderAll() {
   $('shuffle-setting').checked = !!state.settings.shuffle;
   $('resume-setting').checked = state.settings.resume !== false;
   $('skip-opening-silence-setting').checked = state.settings.skipOpeningSilence !== false;
+  $('skip-silent-segments-setting').checked = state.settings.skipSilentSegments !== false;
   $('detect-credits-setting').checked = state.settings.detectCredits !== false;
   $('auto-skip-credits-setting').checked = !!state.settings.autoSkipCredits;
   $('auto-skip-credits-setting').disabled = state.settings.detectCredits === false;
@@ -775,6 +788,19 @@ function resetPlaybackDetection() {
   audioScanLastSeek = 0;
   audioAudibleFrames = 0;
   audioAudibleStart = null;
+  stopSilentSegmentDetection();
+  if (silenceProbe) {
+    silenceProbe.pause();
+    silenceProbe.removeAttribute('src');
+    silenceProbe.load();
+    silenceProbe.remove();
+  }
+  silenceProbe = null;
+  silenceAnalyser = null;
+  silenceSamples = null;
+  silenceMuteGain = null;
+  silenceContext = null;
+  silenceSegmentStart = null;
   if (audioProbe) {
     audioProbe.pause();
     audioProbe.removeAttribute('src');
@@ -901,13 +927,113 @@ function monitorOpeningAudio() {
   audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
 }
 
+function stopSilentSegmentDetection() {
+  if (silenceScanFrame) cancelAnimationFrame(silenceScanFrame);
+  silenceScanFrame = 0;
+  silenceScanActive = false;
+  silenceSegmentStart = null;
+  if (silenceProbe && !silenceProbe.paused) silenceProbe.pause();
+}
+
+async function startSilentSegmentDetection() {
+  const player = $('video-player');
+  if (state.settings.skipSilentSegments === false || !state.currentId || player.paused || !player.currentSrc) return;
+  if (!silenceProbe) {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      silenceContext = new AudioContextClass();
+      silenceProbe = document.createElement('video');
+      silenceProbe.preload = 'auto';
+      silenceProbe.playsInline = true;
+      silenceProbe.playbackRate = 4;
+      silenceProbe.muted = false;
+      silenceProbe.setAttribute('aria-hidden', 'true');
+      silenceProbe.tabIndex = -1;
+      Object.assign(silenceProbe.style, { position: 'fixed', width: '1px', height: '1px', left: '-10000px', top: '0', opacity: '0', pointerEvents: 'none' });
+      document.body.appendChild(silenceProbe);
+      const source = silenceContext.createMediaElementSource(silenceProbe);
+      silenceAnalyser = silenceContext.createAnalyser();
+      silenceAnalyser.fftSize = 2048;
+      silenceAnalyser.smoothingTimeConstant = 0;
+      silenceSamples = new Float32Array(silenceAnalyser.fftSize);
+      silenceMuteGain = silenceContext.createGain();
+      silenceMuteGain.gain.value = 0;
+      source.connect(silenceAnalyser);
+      silenceAnalyser.connect(silenceMuteGain);
+      silenceMuteGain.connect(silenceContext.destination);
+      silenceProbe.src = player.currentSrc;
+    } catch (error) {
+      console.warn('Silent-segment detection unavailable:', error);
+      stopSilentSegmentDetection();
+      return;
+    }
+  }
+  if (silenceScanActive) return;
+  silenceScanActive = true;
+  try {
+    if (silenceContext.state === 'suspended') await silenceContext.resume();
+    if (silenceProbe.readyState < HTMLMediaElement.HAVE_METADATA) {
+      await new Promise((resolve, reject) => {
+        silenceProbe.addEventListener('loadedmetadata', resolve, { once: true });
+        silenceProbe.addEventListener('error', reject, { once: true });
+        silenceProbe.load();
+      });
+    }
+    if (player.paused || !silenceScanActive) return;
+    silenceProbe.currentTime = Math.max(0, player.currentTime);
+    silenceLastProbeTime = silenceProbe.currentTime;
+    await silenceProbe.play();
+    silenceScanFrame = requestAnimationFrame(monitorSilentSegmentAudio);
+  } catch (error) {
+    console.warn('Silent-segment scan could not start:', error);
+    silenceScanActive = false;
+  }
+}
+
+function monitorSilentSegmentAudio() {
+  silenceScanFrame = 0;
+  const player = $('video-player');
+  const probe = silenceProbe;
+  if (!silenceScanActive || !probe || probe.paused || probe.ended || !silenceAnalyser || !silenceSamples) return;
+  silenceAnalyser.getFloatTimeDomainData(silenceSamples);
+  let energy = 0;
+  let peak = 0;
+  for (let i = 0; i < silenceSamples.length; i++) {
+    const sample = Math.abs(silenceSamples[i]);
+    energy += sample * sample;
+    if (sample > peak) peak = sample;
+  }
+  const rms = Math.sqrt(energy / silenceSamples.length);
+  const now = probe.currentTime;
+  const advanced = now > silenceLastProbeTime + 0.002;
+  silenceLastProbeTime = now;
+  const isDigitalSilence = advanced && rms <= SILENT_SEGMENT_RMS_MAX && peak <= SILENT_SEGMENT_PEAK_MAX;
+  if (isDigitalSilence) {
+    if (silenceSegmentStart === null) silenceSegmentStart = now;
+    if (now - silenceSegmentStart >= SILENT_SEGMENT_MIN_SECONDS) {
+      const skipTo = Math.min((Number.isFinite(player.duration) ? player.duration : now) - 0.1, now + 0.35);
+      if (skipTo > player.currentTime + 1) {
+        player.currentTime = skipTo;
+        setStatus('Skipped ' + SILENT_SEGMENT_MIN_SECONDS + '+ seconds of digital silence');
+      }
+      silenceSegmentStart = null;
+    }
+  } else {
+    silenceSegmentStart = null;
+  }
+  silenceScanFrame = requestAnimationFrame(monitorSilentSegmentAudio);
+}
+
 function stopPlaybackDetection() {
+  stopSilentSegmentDetection();
   if (audioScanFrame) cancelAnimationFrame(audioScanFrame);
   audioScanFrame = 0;
   if (audioProbe && !audioProbe.paused) audioProbe.pause();
 }
 
 function startPlaybackDetection() {
+  if (state.settings.skipSilentSegments !== false) void startSilentSegmentDetection();
   if (state.settings.skipOpeningSilence !== false && audioScanStart === 0 && $('video-player').currentTime <= 2) {
     audioScanActive = true;
     audioScanStart = $('video-player').currentTime;
@@ -1183,6 +1309,7 @@ function wireEvents() {
   $('shuffle-setting').addEventListener('change', e => void setSetting('shuffle', e.target.checked));
   $('resume-setting').addEventListener('change', e => void setSetting('resume', e.target.checked));
   $('skip-opening-silence-setting').addEventListener('change', e => void setSetting('skipOpeningSilence', e.target.checked));
+  $('skip-silent-segments-setting').addEventListener('change', e => void setSetting('skipSilentSegments', e.target.checked));
   $('detect-credits-setting').addEventListener('change', e => void setSetting('detectCredits', e.target.checked));
   $('auto-skip-credits-setting').addEventListener('change', e => void setSetting('autoSkipCredits', e.target.checked));
   $('search-input').addEventListener('input', e => {
