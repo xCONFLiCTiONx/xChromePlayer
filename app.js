@@ -802,7 +802,7 @@ function setupAudioAnalyser() {
 
 async function startAudioDetection() {
   const player = $('video-player');
-  if (state.settings.skipOpeningSilence === false || !audioScanActive || player.currentTime > 2) return;
+  if (state.settings.skipOpeningSilence === false || !audioScanActive) return;
   if (!setupAudioAnalyser()) {
     audioScanActive = false;
     return;
