@@ -775,7 +775,12 @@ function resetPlaybackDetection() {
   audioScanLastSeek = 0;
   audioAudibleFrames = 0;
   audioAudibleStart = null;
-  if (audioProbe) { audioProbe.pause(); audioProbe.removeAttribute('src'); audioProbe.load(); }
+  if (audioProbe) {
+    audioProbe.pause();
+    audioProbe.removeAttribute('src');
+    audioProbe.load();
+    audioProbe.remove();
+  }
   audioProbe = null;
   audioAnalyser = null;
   audioMuteGain = null;
@@ -796,10 +801,24 @@ function setupAudioAnalyser() {
     audioProbe = document.createElement('video');
     audioProbe.preload = 'auto';
     audioProbe.playsInline = true;
-    audioProbe.src = player.currentSrc || player.src;
-    audioProbe.playbackRate = 4;
+    audioProbe.setAttribute('aria-hidden', 'true');
+    audioProbe.tabIndex = -1;
+    Object.assign(audioProbe.style, {
+      position: 'fixed',
+      width: '1px',
+      height: '1px',
+      left: '-10000px',
+      top: '0',
+      opacity: '0',
+      pointerEvents: 'none'
+    });
+    // Keep the probe attached to the document: Chrome can throttle or
+    // refuse playback from a detached media element.
+    document.body.appendChild(audioProbe);
+    audioProbe.playbackRate = 8;
     audioContext = audioContext || new AudioContextClass();
     const source = audioContext.createMediaElementSource(audioProbe);
+    audioProbe.src = player.currentSrc || player.src;
     audioAnalyser = audioContext.createAnalyser();
     audioAnalyser.fftSize = 2048;
     audioAnalyser.smoothingTimeConstant = 0.05;
@@ -859,14 +878,14 @@ function monitorOpeningAudio() {
   for (let i = 0; i < audioSamples.length; i++) energy += audioSamples[i] * audioSamples[i];
   const rms = Math.sqrt(energy / audioSamples.length);
 
-  if (rms >= 0.008) {
+  if (rms >= 0.002) {
     if (audioAudibleStart === null) {
       // Remember the first audible sample so confirmation frames don't leave
       // playback partway into the opening sound.
       audioAudibleStart = probe.currentTime;
     }
     audioAudibleFrames++;
-    if (audioAudibleFrames >= 4) {
+    if (audioAudibleFrames >= 3) {
       audioScanActive = false;
       audioScanStart = -1;
       probe.pause();
@@ -877,7 +896,7 @@ function monitorOpeningAudio() {
   } else {
     audioAudibleFrames = 0;
     audioAudibleStart = null;
-    // The separate probe advances at 8x; never seek or alter the real player while scanning.
+    // The separate probe scans ahead; never seek or alter the real player while scanning.
   }
   audioScanFrame = requestAnimationFrame(monitorOpeningAudio);
 }
