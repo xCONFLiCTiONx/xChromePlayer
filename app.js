@@ -11,7 +11,7 @@ const VIDEO_EXTENSIONS = new Set([
 const state = {
   videos: [],
   recent: [],
-  settings: { autoplay: false, shuffle: false, resume: true, skipOpeningSilence: true, detectCredits: true, autoSkipCredits: false },
+  settings: { autoplay: false, shuffle: false, resume: true, skipOpeningSilence: true, detectCredits: true, autoSkipCredits: true },
   directoryHandle: null,
   currentId: null,
   queue: [],
