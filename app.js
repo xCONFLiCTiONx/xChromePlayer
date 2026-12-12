@@ -774,6 +774,10 @@ function resetPlaybackDetection() {
   audioScanLastSeek = 0;
   audioAudibleFrames = 0;
   audioAudibleStart = null;
+  if (audioProbe) { audioProbe.pause(); audioProbe.removeAttribute('src'); audioProbe.load(); }
+  audioProbe = null;
+  audioAnalyser = null;
+  audioSamples = null;
   creditsLastSample = 0;
   creditsPreviousRows = null;
   creditsMotionStreak = 0;
@@ -815,6 +819,13 @@ async function startAudioDetection() {
   if (!setupAudioAnalyser()) { audioScanActive = false; return; }
   try {
     if (audioContext.state === 'suspended') await audioContext.resume();
+    if (audioProbe.readyState < HTMLMediaElement.HAVE_METADATA) {
+      await new Promise((resolve, reject) => {
+        audioProbe.addEventListener('loadedmetadata', resolve, { once: true });
+        audioProbe.addEventListener('error', reject, { once: true });
+        audioProbe.load();
+      });
+    }
     audioProbe.currentTime = audioScanStart;
     await audioProbe.play();
   } catch (error) {
