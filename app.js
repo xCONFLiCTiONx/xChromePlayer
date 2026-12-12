@@ -832,6 +832,7 @@ function monitorOpeningAudio() {
   if (!audioScanActive || !probe || probe.paused || probe.ended || !audioAnalyser || !audioSamples) return;
   if (probe.currentTime - audioScanStart > 120) {
     audioScanActive = false;
+    audioScanStart = -1;
     probe.pause();
     player.play().catch(() => {});
     return;
@@ -851,6 +852,7 @@ function monitorOpeningAudio() {
     audioAudibleFrames++;
     if (audioAudibleFrames >= 4) {
       audioScanActive = false;
+      audioScanStart = -1;
       probe.pause();
       // Seek the real player once, directly to the detected audio onset.
       player.currentTime = Math.max(audioScanStart, audioAudibleStart - 0.12);
