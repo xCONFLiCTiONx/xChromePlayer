@@ -1012,6 +1012,78 @@ async function restore() {
   return true;
 }
 
+function closePlayerContextMenu() {
+  const menu = $('player-context-menu');
+  if (menu) menu.hidden = true;
+}
+
+function togglePlayerPiP() {
+  const player = $('video-player');
+  if (!player || !player.src || !player.videoWidth || !player.videoHeight) {
+    setStatus('Play a video before opening Picture-in-Picture.');
+    return;
+  }
+
+  if (document.pictureInPictureElement === player) {
+    document.exitPictureInPicture().catch(error => {
+      setStatus('Could not close Picture-in-Picture: ' + error.message);
+    });
+    return;
+  }
+
+  if (!document.pictureInPictureEnabled || typeof player.requestPictureInPicture !== 'function') {
+    setStatus('Picture-in-Picture is not available for this video.');
+    return;
+  }
+
+  // Keep this call directly inside the menu click handler so Chrome receives
+  // the user's activation required by requestPictureInPicture().
+  player.requestPictureInPicture().then(() => {
+    setStatus('Picture-in-Picture is active.');
+  }).catch(error => {
+    setStatus('Could not open Picture-in-Picture: ' + (error.message || error.name));
+  });
+}
+
+function installPlayerContextMenu() {
+  const player = $('video-player');
+  if (!player) return;
+
+  const menu = document.createElement('div');
+  menu.id = 'player-context-menu';
+  menu.className = 'player-context-menu';
+  menu.hidden = true;
+  menu.innerHTML = '<button type="button" role="menuitem">Toggle Picture-in-Picture</button>';
+  document.body.appendChild(menu);
+
+  player.addEventListener('contextmenu', event => {
+    if (!player.src) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const width = 224;
+    const height = 48;
+    menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)) + 'px';
+    menu.hidden = false;
+  });
+
+  menu.querySelector('button').addEventListener('click', () => {
+    closePlayerContextMenu();
+    togglePlayerPiP();
+  });
+
+  document.addEventListener('pointerdown', event => {
+    if (!menu.contains(event.target)) closePlayerContextMenu();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') closePlayerContextMenu();
+  });
+  player.addEventListener('leavepictureinpicture', () => {
+    setStatus('Picture-in-Picture closed.');
+  });
+}
+
 function wireEvents() {
   document.querySelectorAll('[data-view]').forEach(el => {
     el.addEventListener('click', () => showView(el.dataset.view));
@@ -1060,6 +1132,7 @@ function wireEvents() {
   $('player-shuffle').addEventListener('click', () => void setSetting('shuffle', !state.settings.shuffle));
 
   const player = $('video-player');
+  installPlayerContextMenu();
   $('playback-notice').addEventListener('click', () => {
     $('playback-notice').hidden = true;
     player.play().catch(() => {});
