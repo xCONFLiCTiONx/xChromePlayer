@@ -34,6 +34,8 @@ $RequiredFiles = @(
     'manifest.json',
     'service-worker.js',
     'app.html',
+    'audio-scanner.js',
+    'credits-detector.js',
     'app.js',
     'styles.css',
     'icons\icon-16.png',

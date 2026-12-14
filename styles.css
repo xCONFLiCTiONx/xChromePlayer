@@ -1014,11 +1014,11 @@ body {
 /* Intro and credits detection */
 .credits-skip-button {
   position: absolute;
-  left: 18px;
-  bottom: 18px;
-  z-index: 4;
+  right: 18px;
+  bottom: 64px;
+  z-index: 5;
   border: 1px solid #f3802080;
-  border-radius: 7px;
+  border-radius: 8px;
   background: #17130ff2;
   color: #fff;
   padding: 10px 15px;
@@ -1033,6 +1033,69 @@ body {
 }
 .credits-skip-button[hidden] {
   display: none;
+}
+
+.skip-toast {
+  position: absolute;
+  right: 18px;
+  bottom: 64px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(440px, calc(100% - 36px));
+  padding: 10px 13px;
+  border: 1px solid #f3802080;
+  border-radius: 10px;
+  background: #1a1a1ef2;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 28px #000b;
+}
+.skip-toast[hidden] {
+  display: none;
+}
+.skip-toast-text {
+  line-height: 1.35;
+}
+.skip-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+.skip-toast-btn {
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.skip-toast-btn[hidden] {
+  display: none;
+}
+.skip-toast-btn.primary {
+  background: var(--orange);
+  color: #121214;
+}
+.skip-toast-btn.primary:hover {
+  background: var(--bright);
+}
+.skip-toast-btn.secondary {
+  background: var(--raised);
+  border-color: var(--border);
+  color: var(--text);
+}
+.skip-toast-btn.secondary:hover {
+  border-color: var(--orange);
+  color: var(--bright);
+}
+.skip-toast-btn:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
 }
 
 
