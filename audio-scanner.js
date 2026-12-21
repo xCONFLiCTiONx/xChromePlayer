@@ -1236,6 +1236,164 @@
     });
   }
 
+  // -------------------- Spectral Fingerprinting (Intro Detection) --------------------
+
+  const INTRO_BAND_FREQS = [85, 125, 180, 260, 370, 520, 740, 1050, 1480, 2100, 2900, 3600];
+  const INTRO_MAX_SCAN_SEC = 360;
+  const INTRO_FRAME_SEC = 0.5;
+  const INTRO_SILENT_RMS_MAX = 0.002;
+
+  function computeSpectralVector(samples, count, sampleRate) {
+    // Subsample to ~8000 Hz for fast Goertzel evaluation
+    const step = Math.max(1, Math.round(sampleRate / 8000));
+    const effRate = sampleRate / step;
+    const n = Math.floor(count / step);
+    if (n < 16) return { vec: new Float32Array(INTRO_BAND_FREQS.length), rms: 0, silent: true };
+
+    let sumSq = 0;
+    for (let i = 0; i < count; i += step) {
+      const v = samples[i];
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / n);
+    if (rms < INTRO_SILENT_RMS_MAX) {
+      return { vec: new Float32Array(INTRO_BAND_FREQS.length), rms, silent: true };
+    }
+
+    const vec = new Float32Array(INTRO_BAND_FREQS.length);
+    let mean = 0;
+    for (let b = 0; b < INTRO_BAND_FREQS.length; b++) {
+      const freq = INTRO_BAND_FREQS[b];
+      if (freq >= effRate * 0.48) {
+        vec[b] = 0;
+        continue;
+      }
+      const coeff = 2 * Math.cos((2 * Math.PI * freq) / effRate);
+      let s1 = 0;
+      let s2 = 0;
+      for (let i = 0; i < count; i += step) {
+        const s0 = samples[i] + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+      }
+      const power = Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+      const val = Math.log1p(Math.sqrt(power) / n * 100);
+      vec[b] = val;
+      mean += val;
+    }
+
+    mean /= vec.length;
+    let normSq = 0;
+    for (let b = 0; b < vec.length; b++) {
+      vec[b] -= mean;
+      normSq += vec[b] * vec[b];
+    }
+
+    const norm = Math.sqrt(normSq);
+    if (norm > 1e-6) {
+      for (let b = 0; b < vec.length; b++) vec[b] /= norm;
+    }
+    return { vec, rms, silent: norm <= 1e-6 };
+  }
+
+  async function decodePacketsToSpectralFrames(index, packets, frameSec = INTRO_FRAME_SEC, signal) {
+    if (!packets.length) return [];
+    const config = await resolveAudioDecoderConfig(index);
+    if (!config) return null;
+
+    throwIfAborted(signal);
+    const frameMap = new Map();
+    let decodeError = null;
+    let detectedRate = index.sampleRate || 48000;
+
+    const decoder = new AudioDecoder({
+      output(audioData) {
+        try {
+          const sampleRate = audioData.sampleRate || detectedRate;
+          detectedRate = sampleRate;
+          const frames = audioData.numberOfFrames;
+          const channels = audioData.numberOfChannels;
+          const format = audioData.format || 'f32-planar';
+          const isPlanar = format.endsWith('-planar');
+          const scale = getNormScale(format);
+          const startTime = audioData.timestamp / 1e6;
+          const step = Math.max(1, Math.round(sampleRate / 8000));
+          const maxPerFrame = Math.ceil((frameSec * sampleRate) / step) + 16;
+
+          const plane0 = allocateSampleArray(format, isPlanar ? frames : frames * channels);
+          audioData.copyTo(plane0, { planeIndex: 0 });
+
+          for (let i = 0; i < frames; i += step) {
+            const t = startTime + i / sampleRate;
+            const key = Math.floor(t / frameSec);
+            let entry = frameMap.get(key);
+            if (!entry) {
+              entry = {
+                time: key * frameSec,
+                buf: new Float32Array(maxPerFrame),
+                len: 0,
+                effRate: sampleRate / step
+              };
+              frameMap.set(key, entry);
+            }
+            if (entry.len < entry.buf.length) {
+              const raw = isPlanar ? plane0[i] : plane0[i * channels];
+              entry.buf[entry.len++] = raw * scale;
+            }
+          }
+        } finally {
+          audioData.close();
+        }
+      },
+      error(err) {
+        decodeError = err;
+      }
+    });
+
+    try {
+      decoder.configure(config);
+      for (let i = 0; i < packets.length; i++) {
+        if (signal && signal.aborted) break;
+        if (decodeError) break;
+        const p = packets[i];
+        decoder.decode(new EncodedAudioChunk({
+          type: 'key',
+          timestamp: p.timestampUs,
+          data: p.data
+        }));
+      }
+      throwIfAborted(signal);
+      if (!decodeError) {
+        await decoder.flush();
+      }
+    } finally {
+      try {
+        if (decoder.state !== 'closed') decoder.close();
+      } catch {}
+    }
+
+    if (decodeError && !frameMap.size) return null;
+
+    const sortedKeys = Array.from(frameMap.keys()).sort((a, b) => a - b);
+    return sortedKeys.map(k => {
+      const entry = frameMap.get(k);
+      const spec = computeSpectralVector(entry.buf, entry.len, entry.effRate);
+      return {
+        time: entry.time,
+        vec: spec.vec,
+        rms: spec.rms,
+        silent: spec.silent
+      };
+    });
+  }
+
+  async function scanIntroFingerprint(file, index, maxSec = INTRO_MAX_SCAN_SEC, signal) {
+    if (!index) return null;
+    const packets = await extractAudioPackets(file, index, 0, maxSec, signal);
+    if (!packets.length) return null;
+    return await decodePacketsToSpectralFrames(index, packets, INTRO_FRAME_SEC, signal);
+  }
+
   // -------------------- Pure Silence Classifiers --------------------
 
   function isOpeningDigitalSilence(bucket) {
@@ -1602,6 +1760,11 @@
     extractMp4AudioPackets,
     extractEbmlAudioPackets,
     decodePacketsToBuckets,
+    computeSpectralVector,
+    decodePacketsToSpectralFrames,
+    scanIntroFingerprint,
+    INTRO_MAX_SCAN_SEC,
+    INTRO_FRAME_SEC,
     classifyOpeningSilence,
     classifyMidSilence,
     scanOpeningSilence,

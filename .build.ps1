@@ -35,6 +35,7 @@ $RequiredFiles = @(
     'service-worker.js',
     'app.html',
     'audio-scanner.js',
+    'intro-detector.js',
     'credits-detector.js',
     'app.js',
     'styles.css',

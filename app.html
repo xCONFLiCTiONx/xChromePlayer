@@ -76,6 +76,8 @@
           </div>
           <div class="settings-card"><div class="settings-card-heading"><div class="settings-icon">◉</div><div><h3>Intro & credits skipping</h3><p>Analyze playback locally. No media is uploaded.</p></div></div>
             <div class="setting-row"><div><strong>Skip silent intros</strong><p>Automatically skip pure digital silence at the start of a video until audio begins.</p></div><label class="switch"><input type="checkbox" id="skip-opening-silence-setting" checked><span></span></label></div>
+            <div class="setting-row"><div><strong>Detect TV show intros</strong><p>Compare episodes of the same show locally to detect recurring intro theme sequences.</p></div><label class="switch"><input type="checkbox" id="detect-intro-setting" checked><span></span></label></div>
+            <div class="setting-row"><div><strong>Automatically skip detected intros</strong><p>Show a brief countdown and jump past the intro when detected. Turn off to show only the Skip intro button.</p></div><label class="switch"><input type="checkbox" id="auto-skip-intro-setting" checked><span></span></label></div>
             <div class="setting-row"><div><strong>Skip muted mid-video segments</strong><p>Skip 15+ second blocks of pure digital silence (muted audio) while preserving quiet movie scenes.</p></div><label class="switch"><input type="checkbox" id="skip-silent-segments-setting" checked><span></span></label></div>
             <div class="setting-row"><div><strong>Detect end credits</strong><p>Detect rolling credits and end credit cards near the end of a video.</p></div><label class="switch"><input type="checkbox" id="detect-credits-setting" checked><span></span></label></div>
             <div class="setting-row"><div><strong>Automatically skip detected credits</strong><p>Show a brief countdown and advance to the next video when end credits are confidently detected. Turn off to show only the Skip credits button.</p></div><label class="switch"><input type="checkbox" id="auto-skip-credits-setting" checked><span></span></label></div>
@@ -93,7 +95,7 @@
         <div class="player-topline"><button class="back-button" id="back-from-player">← Back to library</button><span class="player-label">NOW PLAYING</span></div>
         <div class="player-layout">
           <div class="player-main">
-            <div class="video-stage"><video id="video-player" controls playsinline preload="metadata"></video><div class="playback-notice" id="playback-notice" hidden></div><button class="credits-skip-button" id="credits-skip-button" hidden>Skip credits</button><div class="skip-toast" id="skip-toast" role="status" aria-live="polite" hidden><span class="skip-toast-text" id="skip-toast-text"></span><div class="skip-toast-actions"><button type="button" class="skip-toast-btn primary" id="skip-toast-primary" hidden></button><button type="button" class="skip-toast-btn secondary" id="skip-toast-secondary" hidden></button></div></div></div>
+            <div class="video-stage"><video id="video-player" controls playsinline preload="metadata"></video><div class="playback-notice" id="playback-notice" hidden></div><button class="credits-skip-button" id="intro-skip-button" hidden>Skip intro</button><button class="credits-skip-button" id="credits-skip-button" hidden>Skip credits</button><div class="skip-toast" id="skip-toast" role="status" aria-live="polite" hidden><span class="skip-toast-text" id="skip-toast-text"></span><div class="skip-toast-actions"><button type="button" class="skip-toast-btn primary" id="skip-toast-primary" hidden></button><button type="button" class="skip-toast-btn secondary" id="skip-toast-secondary" hidden></button></div></div></div>
             <div class="player-info"><div><div class="eyebrow">NOW PLAYING</div><h2 id="player-title">Video title</h2><p id="player-meta" class="muted"></p></div><button class="secondary-button small-button" id="player-next">Next video ↗</button></div>
           </div>
           <aside class="up-next"><div class="section-heading"><div><div class="eyebrow">KEEP WATCHING</div><h3>Up next</h3></div><button class="icon-button" id="player-shuffle" title="Toggle shuffle">⤨</button></div><div id="queue-list" class="queue-list"></div></aside>
@@ -103,6 +105,7 @@
     </main>
   </div>
   <script src="audio-scanner.js"></script>
+  <script src="intro-detector.js"></script>
   <script src="credits-detector.js"></script>
   <script src="app.js"></script>
 </body>

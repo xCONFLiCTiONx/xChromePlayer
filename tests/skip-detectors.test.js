@@ -7,13 +7,22 @@ const { execFileSync } = require('child_process');
 
 const audioScanner = require('../audio-scanner.js');
 const creditsDetectorMod = require('../credits-detector.js');
+const introDetectorMod = require('../intro-detector.js');
 
 const {
   classifyOpeningSilence,
   classifyMidSilence,
   parseMediaAudioIndex,
-  extractAudioPackets
+  extractAudioPackets,
+  computeSpectralVector
 } = audioScanner;
+
+const {
+  getSeriesKey,
+  findSiblingEpisodes,
+  cosineSimilarity,
+  findSharedIntro
+} = introDetectorMod;
 
 const {
   FRAME_WIDTH,
@@ -288,10 +297,136 @@ async function run() {
       const res = det.processFrame(f, 5300 + step * 0.5, duration);
       assert.strictEqual(res.detected, false);
     }
-    // Before 82% of duration -> never triggers
+    // Before 78% of duration -> never triggers
     det.reset();
     const pairCheck = analyzeCreditsFramePair(makeBlankFrame(), makeBlankFrame(), 0.5);
     assert.strictEqual(pairCheck.isRollingMatch, false);
+  });
+
+  await test('creditsDetector: detects slow and gray/textured-background rolling credits', () => {
+    // Gray text (luma 120) on dark-gray background (luma 42), slow 1px/frame scroll
+    const det = createCreditsDetector();
+    const duration = 2700;
+    let detected = null;
+    for (let step = 0; step < 8; step++) {
+      const f = new Uint8Array(FRAME_WIDTH * FRAME_HEIGHT).fill(42);
+      const offset = step * 1;
+      for (let line = 0; line < 7; line++) {
+        const y = 40 - offset + line * 16;
+        const widthChars = 10 + ((line * 5) % 18);
+        const xStart = 140 - Math.floor((widthChars * 3) / 2);
+        if (y >= 22 && y <= 154) drawTextLikeLine(f, y, xStart, widthChars, 120);
+      }
+      const res = det.processFrame(f, 2500 + step * 0.5, duration);
+      if (res.detected) {
+        detected = res;
+        break;
+      }
+    }
+    assert.ok(detected && detected.detected, 'Should detect slow gray-on-dark-gray rolling credits');
+    assert.strictEqual(detected.mode, 'rolling');
+  });
+
+  // ---- Unit tests: TV Show Intro Detector ----
+  await test('introDetector: groups sibling episodes by series name and folder', () => {
+    const videos = [
+      { id: '1', path: 'Shows/Breaking Bad/Breaking.Bad.S01E01.mkv' },
+      { id: '2', path: 'Shows/Breaking Bad/Breaking.Bad.S01E02.mkv' },
+      { id: '3', path: 'Shows/Breaking Bad/Breaking.Bad.S01E03.mkv' },
+      { id: '4', path: 'Movies/Inception.mp4' }
+    ];
+    assert.strictEqual(getSeriesKey(videos[0]), getSeriesKey(videos[1]));
+    assert.notStrictEqual(getSeriesKey(videos[0]), getSeriesKey(videos[3]));
+    const sibs = findSiblingEpisodes(videos[1], videos, 2);
+    assert.strictEqual(sibs.length, 2);
+    assert.ok(sibs.some(s => s.id === '1') && sibs.some(s => s.id === '3'));
+  });
+
+  await test('introDetector: finds shared intro across variable cold opens', () => {
+    function makeDeterministicVec(seed) {
+      const vec = new Float32Array(12);
+      let mean = 0;
+      for (let i = 0; i < 12; i++) {
+        const h = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
+        const v = (h - Math.floor(h)) * 2 - 1;
+        vec[i] = v;
+        mean += v;
+      }
+      mean /= 12;
+      let normSq = 0;
+      for (let i = 0; i < 12; i++) {
+        vec[i] -= mean;
+        normSq += vec[i] * vec[i];
+      }
+      const norm = Math.sqrt(normSq) || 1;
+      for (let i = 0; i < 12; i++) vec[i] /= norm;
+      return vec;
+    }
+
+    // Create 300 frames (150s at 0.5s/frame) for Ep1 and Ep2
+    // Shared 40s intro (80 frames): Ep1 at 20s..60s (frames 40..120), Ep2 at 55s..95s (frames 110..190)
+    const theme = Array.from({ length: 80 }, (_, k) => makeDeterministicVec(1000 + k));
+    const ep1 = Array.from({ length: 300 }, (_, i) => ({
+      time: i * 0.5,
+      vec: (i >= 40 && i < 120) ? theme[i - 40] : makeDeterministicVec(100 + i),
+      silent: false
+    }));
+    const ep2 = Array.from({ length: 300 }, (_, i) => ({
+      time: i * 0.5,
+      vec: (i >= 110 && i < 190) ? theme[i - 110] : makeDeterministicVec(5000 + i),
+      silent: false
+    }));
+
+    const res = findSharedIntro(ep1, ep2);
+    assert.strictEqual(res.found, true);
+    assert.strictEqual(res.introStart, 20);
+    assert.strictEqual(res.introEnd, 60);
+    assert.strictEqual(res.siblingStart, 55);
+    assert.strictEqual(res.siblingEnd, 95);
+    assert.ok(res.confidence >= 0.99);
+  });
+
+  await test('introDetector: ignores unrelated videos and silent sections', () => {
+    function makeVec(seed) {
+      const vec = new Float32Array(12);
+      let mean = 0;
+      for (let i = 0; i < 12; i++) {
+        const h = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
+        const v = (h - Math.floor(h)) * 2 - 1;
+        vec[i] = v;
+        mean += v;
+      }
+      mean /= 12;
+      let normSq = 0;
+      for (let i = 0; i < 12; i++) {
+        vec[i] -= mean;
+        normSq += vec[i] * vec[i];
+      }
+      const norm = Math.sqrt(normSq) || 1;
+      for (let i = 0; i < 12; i++) vec[i] /= norm;
+      return vec;
+    }
+    const a = Array.from({ length: 200 }, (_, i) => ({ time: i * 0.5, vec: makeVec(i + 1), silent: i < 80 }));
+    const b = Array.from({ length: 200 }, (_, i) => ({ time: i * 0.5, vec: makeVec(i + 900), silent: i < 80 }));
+    const res = findSharedIntro(a, b);
+    assert.strictEqual(res.found, false);
+  });
+
+  await test('audioScanner: computeSpectralVector distinguishes frequencies', () => {
+    const sr = 8000;
+    const len = 4000;
+    const toneA = new Float32Array(len);
+    const toneB = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      toneA[i] = 0.5 * Math.sin(2 * Math.PI * 260 * i / sr);
+      toneB[i] = 0.5 * Math.sin(2 * Math.PI * 2100 * i / sr);
+    }
+    const specA1 = computeSpectralVector(toneA, len, sr);
+    const specA2 = computeSpectralVector(toneA, len, sr);
+    const specB = computeSpectralVector(toneB, len, sr);
+    assert.strictEqual(specA1.silent, false);
+    assert.ok(cosineSimilarity(specA1.vec, specA2.vec) > 0.99);
+    assert.ok(cosineSimilarity(specA1.vec, specB.vec) < 0.5);
   });
 
   // ---- Real-media integration tests (when XCP_TEST_MEDIA_DIR is set) ----

@@ -28,18 +28,34 @@
     let bright = 0;
     let horizEdges = 0;
     let total = 0;
+    const hist = new Uint32Array(16);
 
     for (let y = yMin; y < yMax; y++) {
       const rowOff = y * width;
       for (let x = xMin; x < xMax; x++) {
         const v = currLuma[rowOff + x];
         total++;
-        if (v < 32) veryDark++;
-        else if (v < 110) midTone++;
+        hist[v >> 4]++;
+        if (v < 45) veryDark++;
+        else if (v < 85) midTone++;
         else bright++;
 
         const diff = v - currLuma[rowOff + x - 1];
-        if (diff > 45 || diff < -45) horizEdges++;
+        if (diff > 26 || diff < -26) horizEdges++;
+      }
+    }
+
+    // Estimate background floor (~35th percentile luma) so credits over dark gray/colored backgrounds still correlate cleanly
+    let bgFloor = 24;
+    if (total > 0) {
+      const target = total * 0.35;
+      let acc = 0;
+      for (let b = 0; b < 16; b++) {
+        acc += hist[b];
+        if (acc >= target) {
+          bgFloor = Math.max(20, Math.min(80, b * 16 + 12));
+          break;
+        }
       }
     }
 
@@ -54,12 +70,13 @@
       let normB = 0;
       const ys = Math.max(yMin, yMin - dy);
       const ye = Math.min(yMax, yMax - dy);
-      for (let y = ys; y < ye; y += 2) {
+      const yStep = Math.abs(dy) <= 2 ? 1 : 2;
+      for (let y = ys; y < ye; y += yStep) {
         const rCurr = y * width;
         const rPrev = (y + dy) * width;
         for (let x = xMin; x < xMax; x += 2) {
-          const a = prevLuma[rPrev + x] - 26;
-          const b = currLuma[rCurr + x] - 26;
+          const a = prevLuma[rPrev + x] - bgFloor;
+          const b = currLuma[rCurr + x] - bgFloor;
           const aa = a > 0 ? a : 0;
           const bb = b > 0 ? b : 0;
           dot += aa * bb;
@@ -67,13 +84,13 @@
           normB += bb * bb;
         }
       }
-      return (normA > 100 && normB > 100) ? dot / Math.sqrt(normA * normB) : 0;
+      return (normA > 80 && normB > 80) ? dot / Math.sqrt(normA * normB) : 0;
     }
 
     const zeroScore = shiftScore(0);
     let bestUpScore = 0;
     let bestUpDy = 0;
-    for (let dy = 2; dy <= 24; dy++) {
+    for (let dy = 1; dy <= 26; dy++) {
       const s = shiftScore(dy);
       if (s > bestUpScore) {
         bestUpScore = s;
@@ -82,28 +99,39 @@
     }
 
     let bestDownScore = 0;
-    for (let dy = -24; dy <= -2; dy++) {
+    for (let dy = -26; dy <= -1; dy++) {
       const s = shiftScore(dy);
       if (s > bestDownScore) bestDownScore = s;
     }
 
-    const isRollingMatch = (
-      veryDarkRatio >= 0.55 &&
-      midToneRatio <= 0.25 &&
-      brightRatio >= 0.005 &&
-      brightRatio <= 0.28 &&
-      edgePerBright >= 0.40 &&
-      bestUpScore >= 0.80 &&
-      (bestUpScore - zeroScore) >= 0.18 &&
-      (bestUpScore - bestDownScore) >= 0.12
+    const isDarkRollingMatch = (
+      veryDarkRatio >= 0.40 &&
+      midToneRatio <= 0.40 &&
+      brightRatio >= 0.003 &&
+      brightRatio <= 0.38 &&
+      edgePerBright >= 0.25 &&
+      bestUpScore >= 0.58 &&
+      (bestUpScore - zeroScore) >= 0.12 &&
+      (bestUpScore - bestDownScore) >= 0.10
     );
 
+    const isOverlayRollingMatch = (
+      brightRatio >= 0.004 &&
+      brightRatio <= 0.45 &&
+      edgePerBright >= 0.25 &&
+      bestUpScore >= 0.78 &&
+      (bestUpScore - zeroScore) >= 0.20 &&
+      (bestUpScore - bestDownScore) >= 0.16
+    );
+
+    const isRollingMatch = isDarkRollingMatch || isOverlayRollingMatch;
+
     const isCardFrame = (
-      veryDarkRatio >= 0.82 &&
-      midToneRatio <= 0.12 &&
+      veryDarkRatio >= 0.75 &&
+      midToneRatio <= 0.18 &&
       brightRatio >= 0.002 &&
-      brightRatio <= 0.14 &&
-      edgePerBright >= 1.10
+      brightRatio <= 0.18 &&
+      edgePerBright >= 0.75
     );
 
     return {
@@ -155,12 +183,12 @@
       }
 
       const remaining = duration - currentTime;
-      if (currentTime < duration * 0.82 || remaining > 900 || remaining < 6) {
+      if (currentTime < duration * 0.78 || remaining > 900 || remaining < 4) {
         return { detected: false, mode: null };
       }
 
       const dt = currentTime - prevTime;
-      if (!prevLuma || dt < 0.35 || dt > 1.3) {
+      if (!prevLuma || dt < 0.25 || dt > 2.0) {
         prevLuma = new Uint8Array(lumaUint8);
         prevTime = currentTime;
         rollingStreak = 0;
@@ -178,7 +206,7 @@
       // 1. Rolling upward credits
       if (metrics.isRollingMatch) {
         const vel = metrics.velocityPxPerSec;
-        if (lastUpVel === null || Math.abs(vel - lastUpVel) <= Math.max(4, lastUpVel * 0.35)) {
+        if (lastUpVel === null || Math.abs(vel - lastUpVel) <= Math.max(4, lastUpVel * 0.40)) {
           rollingStreak++;
           lastUpVel = lastUpVel === null ? vel : (lastUpVel * 0.6 + vel * 0.4);
         } else {
@@ -190,14 +218,14 @@
         if (rollingStreak === 0) lastUpVel = null;
       }
 
-      if (rollingStreak >= 5) {
+      if (rollingStreak >= 3) {
         detected = true;
         detectedMode = 'rolling';
         return { detected: true, mode: 'rolling', metrics };
       }
 
-      // 2. Static end-credit cards (restricted to last 10% and last 10 minutes)
-      if (currentTime >= duration * 0.90 && remaining <= 600) {
+      // 2. Static end-credit cards (restricted to last 15% and last 10 minutes)
+      if (currentTime >= duration * 0.85 && remaining <= 600) {
         if (metrics.isCardFrame) {
           cardStreak++;
           if (metrics.isCardStatic) {

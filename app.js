@@ -16,6 +16,8 @@ const state = {
     shuffle: false,
     resume: true,
     skipOpeningSilence: true,
+    detectIntro: true,
+    autoSkipIntro: true,
     skipSilentSegments: true,
     detectCredits: true,
     autoSkipCredits: true
@@ -44,6 +46,13 @@ let creditsDetector = typeof window.xcpCreditsDetector !== 'undefined'
   : null;
 let creditsCountdownTimer = 0;
 let creditsCancelledForSession = false;
+
+let introRange = null;
+let introScanStarted = false;
+let introSkippedForSession = false;
+let introCancelledForSession = false;
+let introCountdownTimer = 0;
+const introFingerprintCache = new Map();
 
 let playbackSessionId = 0;
 let videoEndedHandledForSession = 0;
@@ -646,6 +655,9 @@ function renderAll() {
   $('shuffle-setting').checked = !!state.settings.shuffle;
   $('resume-setting').checked = state.settings.resume !== false;
   $('skip-opening-silence-setting').checked = state.settings.skipOpeningSilence !== false;
+  $('detect-intro-setting').checked = state.settings.detectIntro !== false;
+  $('auto-skip-intro-setting').checked = state.settings.autoSkipIntro !== false;
+  $('auto-skip-intro-setting').disabled = state.settings.detectIntro === false;
   $('skip-silent-segments-setting').checked = state.settings.skipSilentSegments !== false;
   $('detect-credits-setting').checked = state.settings.detectCredits !== false;
   $('auto-skip-credits-setting').checked = state.settings.autoSkipCredits !== false;
@@ -657,6 +669,7 @@ function renderAll() {
 function showView(view) {
   if ($('player-view').classList.contains('active')) {
     clearCreditsCountdown();
+    clearIntroCountdown();
     hideSkipToast();
     void savePosition();
     const player = $('video-player');
@@ -766,6 +779,9 @@ async function playVideo(id, options = {}) {
       if (resumeTarget <= 2 && state.settings.skipOpeningSilence !== false && !openingSilenceHandled) {
         void runOpeningSilenceCheck(sessionId, video, file, player.duration);
       }
+      if (state.settings.detectIntro !== false && !introScanStarted) {
+        void runIntroDetectionCheck(sessionId, video, file, player.duration);
+      }
       if (options.autoplay !== false) {
         player.play().catch(() => {
           showNotice('Press Play to begin. Chrome is waiting for a playback interaction.');
@@ -799,6 +815,13 @@ function clearCreditsCountdown() {
   if (creditsCountdownTimer) {
     clearInterval(creditsCountdownTimer);
     creditsCountdownTimer = 0;
+  }
+}
+
+function clearIntroCountdown() {
+  if (introCountdownTimer) {
+    clearInterval(introCountdownTimer);
+    introCountdownTimer = 0;
   }
 }
 
@@ -850,11 +873,16 @@ function resetPlaybackDetection() {
   }
   activeScanAbortController = new AbortController();
   clearCreditsCountdown();
+  clearIntroCountdown();
   hideSkipToast();
   creditsLastSample = 0;
   creditsDetectedFor = null;
   creditsCancelledForSession = false;
   if (creditsDetector) creditsDetector.reset();
+  introRange = null;
+  introScanStarted = false;
+  introSkippedForSession = false;
+  introCancelledForSession = false;
   currentMediaFile = null;
   currentAudioIndex = null;
   openingSilenceHandled = false;
@@ -862,6 +890,7 @@ function resetPlaybackDetection() {
   midSilenceScanBusy = false;
   liveSilenceTicks = 0;
   lastLiveCheckTime = -1;
+  $('intro-skip-button').hidden = true;
   $('credits-skip-button').hidden = true;
 }
 
@@ -1116,8 +1145,188 @@ function startPlaybackDetection() {
   if (!window.__xcpDetectionTimer) {
     window.__xcpDetectionTimer = window.setInterval(() => {
       monitorLiveSilence();
+      monitorDetectedIntro();
       detectCreditsFrame();
     }, 250);
+  }
+}
+
+async function getOrScanIntroFingerprint(video, file, duration, signal) {
+  if (!video || !file || !window.xcpAudioScanner) return null;
+  if (introFingerprintCache.has(video.id)) {
+    return introFingerprintCache.get(video.id);
+  }
+  const index = (video.id === state.currentId && currentAudioIndex)
+    ? currentAudioIndex
+    : await window.xcpAudioScanner.parseMediaAudioIndex(file, signal);
+  if (!index) return null;
+  const maxSec = Number.isFinite(duration) && duration > 0
+    ? Math.min(window.xcpAudioScanner.INTRO_MAX_SCAN_SEC, duration * 0.45)
+    : window.xcpAudioScanner.INTRO_MAX_SCAN_SEC;
+  const frames = await window.xcpAudioScanner.scanIntroFingerprint(file, index, maxSec, signal);
+  if (frames && frames.length) {
+    if (introFingerprintCache.size > 16) {
+      const oldestKey = introFingerprintCache.keys().next().value;
+      introFingerprintCache.delete(oldestKey);
+    }
+    introFingerprintCache.set(video.id, frames);
+  }
+  return frames;
+}
+
+async function runIntroDetectionCheck(sessionId, video, file, duration) {
+  if (
+    !window.xcpIntroDetector ||
+    !window.xcpAudioScanner ||
+    state.settings.detectIntro === false ||
+    introScanStarted
+  ) {
+    return;
+  }
+  introScanStarted = true;
+
+  // Use cached intro range if already detected for this episode
+  if (
+    video &&
+    Number.isFinite(video.introStart) &&
+    Number.isFinite(video.introEnd) &&
+    video.introEnd - video.introStart >= 15
+  ) {
+    introRange = { start: video.introStart, end: video.introEnd };
+    return;
+  }
+
+  const siblings = window.xcpIntroDetector.findSiblingEpisodes(video, state.videos, 2);
+  if (!siblings.length) return;
+
+  const signal = activeScanAbortController ? activeScanAbortController.signal : null;
+  try {
+    const currentFrames = await getOrScanIntroFingerprint(video, file, duration, signal);
+    if (sessionId !== playbackSessionId || !currentFrames || !currentFrames.length) return;
+
+    for (const sibling of siblings) {
+      if (sessionId !== playbackSessionId || (signal && signal.aborted)) return;
+      if (!sibling.handle) continue;
+      let sibFile;
+      try {
+        sibFile = await sibling.handle.getFile();
+      } catch {
+        continue;
+      }
+      const sibFrames = await getOrScanIntroFingerprint(sibling, sibFile, sibling.duration, signal);
+      if (sessionId !== playbackSessionId || !sibFrames || !sibFrames.length) continue;
+
+      const match = window.xcpIntroDetector.findSharedIntro(currentFrames, sibFrames);
+      if (match && match.found) {
+        introRange = { start: match.introStart, end: match.introEnd };
+        video.introStart = match.introStart;
+        video.introEnd = match.introEnd;
+        void putRecord('videos', video);
+
+        if (!Number.isFinite(sibling.introStart) || !Number.isFinite(sibling.introEnd)) {
+          sibling.introStart = match.siblingStart;
+          sibling.introEnd = match.siblingEnd;
+          void putRecord('videos', sibling);
+        }
+        return;
+      }
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+  }
+}
+
+function startIntroCountdown() {
+  const sessionId = playbackSessionId;
+  clearIntroCountdown();
+  let secondsLeft = 3;
+
+  const update = () => {
+    if (sessionId !== playbackSessionId) {
+      clearIntroCountdown();
+      return;
+    }
+    showSkipToast({
+      text: 'Intro detected · Skipping in ' + secondsLeft + 's',
+      primaryLabel: 'Skip intro',
+      onPrimary: () => skipDetectedIntro(),
+      secondaryLabel: 'Watch intro',
+      onSecondary: () => {
+        clearIntroCountdown();
+        introCancelledForSession = true;
+        hideSkipToast();
+        $('intro-skip-button').hidden = false;
+      }
+    });
+  };
+
+  update();
+  introCountdownTimer = window.setInterval(() => {
+    const player = $('video-player');
+    if (sessionId !== playbackSessionId || !player || player.paused || player.ended) {
+      clearIntroCountdown();
+      return;
+    }
+    secondsLeft -= 1;
+    if (secondsLeft <= 0) {
+      clearIntroCountdown();
+      skipDetectedIntro();
+      return;
+    }
+    update();
+  }, 1000);
+}
+
+function skipDetectedIntro() {
+  const player = $('video-player');
+  clearIntroCountdown();
+  hideSkipToast();
+  $('intro-skip-button').hidden = true;
+  if (!player || !introRange) return;
+  introSkippedForSession = true;
+  player.currentTime = Math.min(
+    Number.isFinite(player.duration) ? Math.max(0, player.duration - 1) : introRange.end,
+    introRange.end
+  );
+  showSkipToast({
+    text: 'Skipped intro',
+    autoHideMs: 2500
+  });
+}
+
+function monitorDetectedIntro() {
+  const player = $('video-player');
+  if (
+    !player ||
+    player.paused ||
+    player.ended ||
+    player.seeking ||
+    state.settings.detectIntro === false ||
+    !introRange
+  ) {
+    return;
+  }
+
+  const t = player.currentTime;
+  const inIntro = t >= Math.max(0, introRange.start - 0.5) && t < introRange.end - 1.5;
+
+  if (!inIntro) {
+    if (!$('intro-skip-button').hidden) $('intro-skip-button').hidden = true;
+    if (introCountdownTimer) {
+      clearIntroCountdown();
+      hideSkipToast();
+    }
+    return;
+  }
+
+  if (introSkippedForSession) return;
+
+  if (state.settings.autoSkipIntro !== false && !introCancelledForSession) {
+    if (!introCountdownTimer) {
+      startIntroCountdown();
+    }
+  } else if ($('intro-skip-button').hidden) {
+    $('intro-skip-button').hidden = false;
   }
 }
 
@@ -1191,7 +1400,7 @@ function detectCreditsFrame() {
   }
   if (!Number.isFinite(player.duration) || player.duration < 120) return;
   const remaining = player.duration - player.currentTime;
-  if (player.currentTime < player.duration * 0.82 || remaining < 6) return;
+  if (player.currentTime < player.duration * 0.78 || remaining < 4) return;
 
   const now = performance.now();
   if (now - creditsLastSample < 450) return;
@@ -1309,6 +1518,7 @@ async function handleVideoEnded() {
   if (videoEndedHandledForSession === playbackSessionId) return;
   videoEndedHandledForSession = playbackSessionId;
   clearCreditsCountdown();
+  clearIntroCountdown();
   hideSkipToast();
   await savePosition(0);
   await playNext();
@@ -1320,6 +1530,18 @@ async function setSetting(key, value) {
   if (key === 'shuffle' && state.currentId) {
     makeQueue(state.currentId);
     renderQueue();
+  }
+  if (key === 'detectIntro' && value === false) {
+    clearIntroCountdown();
+    hideSkipToast();
+    $('intro-skip-button').hidden = true;
+  }
+  if (key === 'autoSkipIntro' && value === false && introCountdownTimer) {
+    clearIntroCountdown();
+    hideSkipToast();
+    if (introRange && !introSkippedForSession) {
+      $('intro-skip-button').hidden = false;
+    }
   }
   if (key === 'detectCredits' && value === false) {
     clearCreditsCountdown();
@@ -1497,6 +1719,8 @@ function wireEvents() {
   $('shuffle-setting').addEventListener('change', e => void setSetting('shuffle', e.target.checked));
   $('resume-setting').addEventListener('change', e => void setSetting('resume', e.target.checked));
   $('skip-opening-silence-setting').addEventListener('change', e => void setSetting('skipOpeningSilence', e.target.checked));
+  $('detect-intro-setting').addEventListener('change', e => void setSetting('detectIntro', e.target.checked));
+  $('auto-skip-intro-setting').addEventListener('change', e => void setSetting('autoSkipIntro', e.target.checked));
   $('skip-silent-segments-setting').addEventListener('change', e => void setSetting('skipSilentSegments', e.target.checked));
   $('detect-credits-setting').addEventListener('change', e => void setSetting('detectCredits', e.target.checked));
   $('auto-skip-credits-setting').addEventListener('change', e => void setSetting('autoSkipCredits', e.target.checked));
@@ -1536,6 +1760,13 @@ function wireEvents() {
   });
 
   player.addEventListener('pause', () => {
+    if (introCountdownTimer) {
+      clearIntroCountdown();
+      hideSkipToast();
+      if (!introCancelledForSession && introRange) {
+        $('intro-skip-button').hidden = false;
+      }
+    }
     if (creditsCountdownTimer) {
       clearCreditsCountdown();
       hideSkipToast();
@@ -1547,6 +1778,7 @@ function wireEvents() {
     void savePosition();
   });
 
+  $('intro-skip-button').addEventListener('click', () => skipDetectedIntro());
   $('credits-skip-button').addEventListener('click', () => skipDetectedCredits());
   $('skip-toast-primary').addEventListener('click', () => {
     if (typeof skipToastHandlers.primary === 'function') skipToastHandlers.primary();
